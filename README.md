@@ -1,8 +1,8 @@
 # SE Launcher
 
 **SE Launcher** (*Source Engine Launcher*) is a small, frameless Windows
-launcher for the **Source Advanced V1** Counter-Strike: Source build
-(`@PowerSiderS`). It replaces the old `launcher.bat`: it checks for launcher and
+launcher for the **Source Advanced V1** Counter-Strike: Source Advanced. 
+It replaces the old `launcher.bat`: it checks for launcher and
 game updates on boot, shows what changed, lets you configure the launch, and
 then starts `hl2_launcher.exe`.
 
@@ -81,4 +81,3 @@ SELauncher/
 
 - Application and UI code: original work in this repository.
 - **RmlUi** — MIT · **FreeType** — FTL / GPLv2 · **FFmpeg** — LGPL 2.1+
-  (only the shared runtime DLLs are bundled; nothing is linked against them).
