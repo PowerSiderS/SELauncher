@@ -1,0 +1,169 @@
+<rml>
+<head>
+	<title>Source Advanced Launcher</title>
+	<link type="text/rcss" href="launcher.css"/>
+</head>
+<body>
+	<div id="app">
+
+		<!-- Full-window background artwork -->
+		<div id="banner"></div>
+		<div id="scrim"></div>
+
+		<!-- ===================== Top bar ===================== -->
+		<div id="topbar">
+			<div id="social">
+				<div class="social-btn" id="link-discord"><img src="discord.png"/></div>
+				<div class="social-btn" id="link-telegram"><img src="telegram.png"/></div>
+			</div>
+
+			<div id="social-tip"></div>
+
+			<div id="win-controls">
+				<div class="win-btn" id="btn-min"><span class="win-glyph">&#8722;</span></div>
+				<div class="win-btn close" id="btn-close"><span class="win-glyph">&#10005;</span></div>
+			</div>
+		</div>
+
+		<!-- ===================== Tab bar ===================== -->
+		<div id="tabbar">
+			<div class="tab active" id="tab-home">Home</div>
+			<div class="tab" id="tab-updates">Updates</div>
+			<div class="tab" id="tab-settings">Settings</div>
+		</div>
+
+		<!-- ===================== Pages ===================== -->
+		<div id="content">
+
+			<!-- Home -->
+			<div class="page active" id="page-home">
+				<div id="home">
+					<div id="home-kicker">COUNTER-STRIKE: SOURCE</div>
+					<div id="home-title">SOURCE ADVANCED</div>
+					<div id="home-tagline">Counter-Strike: Source, rebuilt with weapons, maps and features you will not find in the original game.</div>
+					<div id="home-chips">
+						<div class="chip">
+							<div class="chip-key" id="chip-key-appid">APPID</div>
+							<div class="chip-val">240</div>
+						</div>
+						<div class="chip">
+							<div class="chip-key" id="chip-key-resolution">RESOLUTION</div>
+							<div class="chip-val" id="home-resolution">1440 &#215; 900</div>
+						</div>
+						<div class="chip">
+							<div class="chip-key" id="chip-key-client">CLIENT</div>
+							<div class="chip-val" id="home-game-version">1.0.0</div>
+						</div>
+					</div>
+				</div>
+			</div>
+
+			<!-- Updates -->
+			<div class="page" id="page-updates">
+				<div class="page-head">
+					<div class="page-title" id="updates-title">Updates</div>
+					<div class="page-sub" id="updates-sub">Release history, newest first. Pick a date to read what changed.</div>
+				</div>
+
+				<div id="updates-body">
+					<div id="update-list"></div>
+					<div id="update-detail-pane">
+						<div id="update-detail"></div>
+					</div>
+				</div>
+			</div>
+
+			<!-- Settings -->
+			<div class="page" id="page-settings">
+				<div class="page-head">
+					<div class="page-title" id="settings-title">Settings</div>
+					<div class="page-sub" id="settings-sub">Configure how the game starts.</div>
+				</div>
+				<div class="ghost-btn primary" id="btn-save">Save changes</div>
+
+				<div id="settings-body">
+					<div class="settings-col" id="settings-col-a">
+						<div class="card">
+							<div class="card-title" id="card-title-display">Display</div>
+							<div class="field-label" id="label-presets">Resolution presets</div>
+							<div class="seg" id="seg-resolution"></div>
+							<div class="check-row" id="toggle-customres">
+								<div class="check-box"><span class="check-mark">&#10003;</span></div>
+								<div class="check-text" id="label-customres">Use custom resolution</div>
+							</div>
+							<div class="custom-inputs" id="custom-inputs">
+								<div class="caret" id="caret-width"></div>
+								<input type="text" class="text-input res-input" id="input-width" value="1440" maxlength="4"/>
+								<div class="field-x">&#215;</div>
+								<div class="caret" id="caret-height"></div>
+								<input type="text" class="text-input res-input" id="input-height" value="900" maxlength="4"/>
+								<div class="unit" id="unit-pixels">pixels</div>
+							</div>
+						</div>
+						<div class="card">
+							<div class="card-title" id="card-title-graphics">Graphics</div>
+							<div class="field-label" id="label-dx">DirectX level</div>
+							<div class="seg" id="seg-dx"></div>
+						</div>
+
+						<div class="card">
+							<div class="card-title" id="card-title-background">Background</div>
+							<div class="seg" id="seg-background"></div>
+							<div class="field-label spaced" id="label-bg-file">Video file</div>
+							<div class="field-value small" id="bg-file-path">ui/background.mp4</div>
+							<div class="toggle-row" id="toggle-bg-sound">
+								<div class="toggle-box"><div class="toggle-knob"></div></div>
+								<div class="toggle-text" id="label-bg-sound">Background sound</div>
+							</div>
+						</div>
+					</div>
+					<div class="settings-col" id="settings-col-b">
+						<div class="card">
+							<div class="card-title" id="card-title-game">Game</div>
+							<div class="field-label" id="label-language">Language</div>
+							<div class="seg" id="seg-lang"></div>
+							<div class="field-label spaced" id="label-install">Install folder</div>
+							<div class="field-value small" id="settings-game-dir"></div>
+						</div>
+						<div class="card">
+							<div class="card-title" id="card-title-advanced">Advanced</div>
+							<div class="toggle-row" id="toggle-console">
+								<div class="toggle-box"><div class="toggle-knob"></div></div>
+								<div class="toggle-text" id="label-console">Enable developer console</div>
+							</div>
+							<div class="toggle-row" id="toggle-windowed">
+								<div class="toggle-box"><div class="toggle-knob"></div></div>
+								<div class="toggle-text" id="label-windowed">Launch Game As Windowed</div>
+							</div>
+							<div class="field-label spaced" id="label-extra">Extra launch arguments</div>
+							<input type="text" class="text-input wide" id="input-extra" value="" placeholder="-tickrate 128 -novid"/>
+						</div>
+					</div>
+				</div>
+			</div>
+
+		</div>
+
+		<!-- ===================== Bottom bar ===================== -->
+		<div id="bottombar">
+			<img id="status-spinner" src="spinner.png"/>
+			<div id="status-dot" class="ok"></div>
+			<div id="status-text">Preparing...</div>
+			<div id="download-percent" class="hidden"></div>
+			<div id="download-speed" class="hidden">
+				<img id="speed-icon" src="speed.png"/>
+				<span id="speed-value">0.0 MB/s</span>
+			</div>
+			<div id="version-label">Version 1.0.0</div>
+			<div id="btn-play" class="disabled">
+				<span id="play-icon">&#9654;</span>
+				<span id="play-text">PLEASE WAIT</span>
+			</div>
+		</div>
+
+		<!-- indeterminate / determinate progress line -->
+		<div id="progress-line" class="hidden"><div id="progress-fill"></div></div>
+
+	</div>
+</body>
+</rml>

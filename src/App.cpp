@@ -1,0 +1,1529 @@
+/*
+ * App.cpp
+ */
+#include "App.h"
+
+#include <shellapi.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <iterator>
+#include <RmlUi/Core/Element.h>
+#include <RmlUi/Core/ElementDocument.h>
+#include <RmlUi/Core/ElementUtilities.h>
+#include <RmlUi/Core/Event.h>
+#include <RmlUi/Core/Input.h>
+#include <RmlUi/Core/Elements/ElementFormControl.h>
+
+#include "Platform.h"
+#include "RenderInterface_D3D11.h"
+
+#pragma comment(lib, "shell32.lib")
+
+namespace se {
+
+namespace {
+
+const wchar_t* kDiscordUrl = L"https://discord.com/invite/CdvZnaDbmd";
+const wchar_t* kTelegramUrl = L"https://t.me/powersiders";
+
+struct Resolution {
+	int width;
+	int height;
+};
+const Resolution kResolutions[] = {
+	{ 1280, 720 }, { 1366, 768 }, { 1440, 900 }, { 1600, 900 }, { 1920, 1080 }, { 2560, 1440 },
+};
+
+const int kDxLevels[] = { 80, 81, 90, 95 };
+
+// Resolution applied when custom resolution is switched off and the current
+// dimensions do not line up with a preset.
+const Resolution kDefaultResolution = { 1440, 900 };
+
+bool StartsWith(const std::string& text, const char* prefix)
+{
+	const std::size_t length = std::strlen(prefix);
+	return text.size() >= length && text.compare(0, length, prefix) == 0;
+}
+
+bool IsResolution(const Config& config, const Resolution& resolution)
+{
+	return config.width == resolution.width && config.height == resolution.height;
+}
+
+// Any element whose id matches one of these prefixes is clickable and arrives
+// at the single document-level listener.
+const char* kActionPrefixes[] = { "btn-", "tab-", "link-", "res-", "dx-", "lang-", "toggle-", "upd-", "bg-" };
+
+bool IsActionId(const std::string& id)
+{
+	for (const char* prefix : kActionPrefixes)
+	{
+		if (StartsWith(id, prefix))
+			return true;
+	}
+	return false;
+}
+
+} // namespace
+
+App::App(HWND window, Rml::ElementDocument* document, RenderInterface_D3D11* render_interface)
+	: window_(window), document_(document), render_(render_interface)
+{
+	data_dir_ = JoinPath(ExeDirectory(), "SELauncher");
+	config_path_ = JoinPath(data_dir_, "launcher_config.json");
+	database_path_ = JoinPath(data_dir_, "updates.json");
+	video_staging_.assign(static_cast<std::size_t>(890) * 500 * 4, 0);
+}
+
+App::~App() = default;
+
+// ---------------------------------------------------------------------------
+// Lifecycle
+// ---------------------------------------------------------------------------
+void App::Start()
+{
+	EnsureDirectory(data_dir_);
+
+	config_ = Config::Load(config_path_);
+	config_.Save(config_path_); // materialise defaults on first run
+
+	ui_lang_ = config_.language;
+
+	database_.Load(database_path_);
+	order_ = database_.OrderNewestFirst();
+	selected_ = 0;
+
+	document_->AddEventListener("click", this, false);
+	document_->AddEventListener("change", this, false);
+	document_->AddEventListener("mouseover", this, false);
+	document_->AddEventListener("mouseout", this, false);
+	// Capture phase: the text-input widget listens for keys and typed text in
+	// capture too, so we run before it to veto characters the resolution fields
+	// should reject (typed text arrives as "textinput", not keydown).
+	document_->AddEventListener("keydown", this, true);
+	document_->AddEventListener("textinput", this, true);
+
+	// Focus and blur do not bubble, so listen directly on the resolution fields
+	// to drive the custom caret overlay.
+	for (const char* id : { "input-width", "input-height" })
+	{
+		if (Rml::Element* element = document_->GetElementById(id))
+		{
+			element->AddEventListener("focus", this, false);
+			element->AddEventListener("blur", this, false);
+		}
+	}
+
+	RefreshAvailability();
+	ApplyLanguage();
+	EnterSettings();
+	ShowTab("home");
+	ApplyBackgroundFromConfig();
+
+	// The boot sequence checks for launcher updates, then game files, and
+	// installs whatever it finds before the game can be started.
+	BeginCheck();
+}
+
+void App::Update(double delta_seconds)
+{
+	if (phase_ == Phase::CheckingLauncher || phase_ == Phase::CheckingGame)
+		TickCheck(delta_seconds);
+	else if (phase_ == Phase::Downloading)
+		TickDownload(delta_seconds);
+	else if (phase_ == Phase::Launching)
+		TickLaunch(delta_seconds);
+
+	TickPhase(delta_seconds);
+	TickCaret(delta_seconds);
+	TickVideo(delta_seconds);
+
+	PollGame();
+}
+
+void App::ProcessEvent(Rml::Event& event)
+{
+	const Rml::String type = event.GetType();
+
+	if (type == "click")
+	{
+		Rml::Element* element = event.GetTargetElement();
+		// Place the text caret for the resolution fields (the click may land on
+		// an internal render element, so walk up to find the field).
+		for (Rml::Element* walk = element; walk; walk = walk->GetParentNode())
+		{
+			const Rml::String walk_id = walk->GetId();
+			if (walk_id == "input-width" || walk_id == "input-height")
+			{
+				if (!walk->IsClassSet("disabled"))
+					PlaceCaretFromMouse(walk_id, event.GetParameter<float>("mouse_x", 0));
+				break;
+			}
+		}
+		while (element)
+		{
+			const Rml::String id = element->GetId();
+			if (!id.empty() && IsActionId(id))
+			{
+				OnClick(id);
+				return;
+			}
+			element = element->GetParentNode();
+		}
+	}
+	else if (type == "focus")
+	{
+		Rml::Element* element = event.GetTargetElement();
+		if (element)
+		{
+			const Rml::String id = element->GetId();
+			if (id == "input-width" || id == "input-height")
+				ShowCaret(id, -1); // caret at the end, click re-places it
+		}
+	}
+	else if (type == "blur")
+	{
+		Rml::Element* element = event.GetTargetElement();
+		if (element)
+		{
+			const Rml::String id = element->GetId();
+			if (id == "input-width" || id == "input-height")
+				HideCaret();
+		}
+	}
+	else if (type == "change")
+	{
+		Rml::Element* element = event.GetTargetElement();
+		if (!element)
+			return;
+		const Rml::String id = element->GetId();
+		if (id == "input-width" || id == "input-height")
+		{
+			// Keep only digits, at most four, in case one slipped past the filter
+			// (for example through a paste).
+			const std::string value = ReadInput(id.c_str());
+			std::string digits;
+			for (const char c : value)
+			{
+				if (c >= '0' && c <= '9')
+					digits += c;
+			}
+			if (digits.size() > 4)
+				digits.resize(4);
+			if (digits != value)
+				WriteInput(id.c_str(), digits);
+			SyncSettingsInputs();
+		}
+		else if (id == "input-extra")
+		{
+			SyncSettingsInputs();
+		}
+	}
+	else if (type == "mouseover")
+	{
+		Rml::Element* element = event.GetTargetElement();
+		while (element)
+		{
+			const Rml::String id = element->GetId();
+			if (id == "link-discord")
+			{
+				ShowTooltip(T().tip_discord, id);
+				return;
+			}
+			if (id == "link-telegram")
+			{
+				ShowTooltip(T().tip_telegram, id);
+				return;
+			}
+			element = element->GetParentNode();
+		}
+		HideTooltip();
+	}
+	else if (type == "mouseout")
+	{
+		Rml::Element* element = event.GetTargetElement();
+		while (element)
+		{
+			const Rml::String id = element->GetId();
+			if (id == "link-discord" || id == "link-telegram")
+			{
+				HideTooltip();
+				return;
+			}
+			element = element->GetParentNode();
+		}
+	}
+	else if (type == "keydown")
+	{
+		const int key = event.GetParameter<int>("key_identifier", 0);
+		const bool ctrl = event.GetParameter<int>("ctrl_key", 0) > 0;
+		const bool shift = event.GetParameter<int>("shift_key", 0) > 0;
+
+		// The resolution fields accept digits only. Veto any other character
+		// before the text widget (also listening in the capture phase) sees it.
+		if (Rml::Element* target = event.GetTargetElement())
+		{
+			const Rml::String id = target->GetId();
+			if (id == "input-width" || id == "input-height")
+			{
+				const bool digit = key >= Rml::Input::KI_0 && key <= Rml::Input::KI_9;
+				const bool editing = key == Rml::Input::KI_BACK || key == Rml::Input::KI_DELETE ||
+					key == Rml::Input::KI_LEFT || key == Rml::Input::KI_RIGHT ||
+					key == Rml::Input::KI_HOME || key == Rml::Input::KI_END ||
+					key == Rml::Input::KI_TAB || key == Rml::Input::KI_RETURN;
+				if (!digit && !editing)
+				{
+					event.StopPropagation();
+					return;
+				}
+
+				// Predict where the widget cursor will land for the keys we
+				// allow, so the custom caret can glide there as text is typed
+				// or removed. The next frame re-syncs against the real value.
+				if (!target->IsClassSet("disabled"))
+				{
+					caret_input_ = id;
+					caret_element_ = (id == "input-width") ? "caret-width" : "caret-height";
+					const Rml::String value = ReadInput(id.c_str());
+					const int len = static_cast<int>(value.size());
+					if (digit)
+						caret_index_ = (std::min)(caret_index_ + 1, len + 1);
+					else if (key == Rml::Input::KI_BACK)
+						caret_index_ = (std::max)(0, caret_index_ - 1);
+					else if (key == Rml::Input::KI_DELETE)
+						caret_index_ = (std::min)(caret_index_, (std::max)(0, len - 1));
+					else if (key == Rml::Input::KI_LEFT)
+						caret_index_ = (std::max)(0, caret_index_ - 1);
+					else if (key == Rml::Input::KI_RIGHT)
+						caret_index_ = (std::min)(caret_index_ + 1, len);
+					else if (key == Rml::Input::KI_HOME)
+						caret_index_ = 0;
+					else if (key == Rml::Input::KI_END)
+						caret_index_ = len;
+				}
+			}
+		}
+
+		// Hidden developer trigger: Ctrl+Shift+U fabricates an update so the
+		// automatic install flow can be exercised without visible controls.
+		if (key == Rml::Input::KI_U && ctrl && shift)
+			OnFabricateUpdate();
+	}
+	else if (type == "textinput")
+	{
+		// Typed characters arrive here (WM_CHAR -> ProcessTextInput), not as
+		// keydown. The text widget listens for this in capture on the input
+		// itself, so a document-level capture listener vetoes non-digits first.
+		Rml::Element* element = event.GetTargetElement();
+		if (!element)
+			return;
+		const Rml::String id = element->GetId();
+		if (id != "input-width" && id != "input-height")
+			return;
+
+		if (element->IsClassSet("disabled"))
+		{
+			event.StopPropagation();
+			return;
+		}
+
+		const Rml::String text = event.GetParameter<Rml::String>("text", "");
+		bool all_digits = !text.empty();
+		for (const char ch : text)
+		{
+			if (ch < '0' || ch > '9')
+			{
+				all_digits = false;
+				break;
+			}
+		}
+		if (!all_digits)
+		{
+			event.StopPropagation();
+			return;
+		}
+
+		// Digits only: predict where the widget cursor will land and let the
+		// custom caret glide there as the text is inserted.
+		caret_input_ = id;
+		caret_element_ = (id == "input-width") ? "caret-width" : "caret-height";
+		caret_index_ += static_cast<int>(text.size());
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Click dispatch
+// ---------------------------------------------------------------------------
+void App::OnClick(const std::string& id)
+{
+	if (id == "btn-close")
+	{
+		PostMessageW(window_, WM_CLOSE, 0, 0);
+	}
+	else if (id == "btn-min")
+	{
+		ShowWindow(window_, SW_MINIMIZE);
+	}
+	else if (id == "btn-play")
+	{
+		if (phase_ == Phase::Idle)
+			OnPlay();
+	}
+	else if (id == "tab-home" || id == "tab-updates" || id == "tab-settings")
+	{
+		ShowTab(id.substr(4));
+	}
+	else if (id == "link-discord")
+	{
+		ShellExecuteW(window_, L"open", kDiscordUrl, nullptr, nullptr, SW_SHOWNORMAL);
+	}
+	else if (id == "link-telegram")
+	{
+		ShellExecuteW(window_, L"open", kTelegramUrl, nullptr, nullptr, SW_SHOWNORMAL);
+	}
+	else if (id == "btn-save")
+	{
+		OnSaveSettings();
+	}
+	else if (StartsWith(id, "upd-"))
+	{
+		const std::size_t index = static_cast<std::size_t>(std::atoi(id.c_str() + 4));
+		if (index < groups_.size())
+		{
+			// Update the selection in place: rebuilding the list here would
+			// destroy the very element whose click we are handling.
+			for (std::size_t i = 0; i < groups_.size(); ++i)
+			{
+				if (Rml::Element* row = Find(("upd-" + std::to_string(i)).c_str()))
+					row->SetClass("sel", i == index);
+			}
+			selected_ = index;
+			RefreshUpdateDetail();
+		}
+	}
+	else if (StartsWith(id, "res-"))
+	{
+		if (draft_.custom_resolution)
+			return; // presets are disabled while a custom resolution is active
+
+		int width = 0;
+		int height = 0;
+		if (std::sscanf(id.c_str(), "res-%dx%d", &width, &height) == 2)
+		{
+			draft_.width = width;
+			draft_.height = height;
+			SyncInputsFromDraft();
+			UpdateSettingsHighlights();
+		}
+	}
+	else if (StartsWith(id, "dx-"))
+	{
+		draft_.dxlevel = std::atoi(id.c_str() + 3);
+		UpdateSettingsHighlights();
+	}
+	else if (StartsWith(id, "lang-"))
+	{
+		draft_.language = id.substr(5);
+		ui_lang_ = draft_.language; // live-preview the interface language
+		ApplyLanguage();
+		UpdateSettingsHighlights();
+	}
+	else if (id == "toggle-console")
+	{
+		draft_.console = !draft_.console;
+		UpdateSettingsHighlights();
+	}
+	else if (id == "toggle-windowed")
+	{
+		draft_.windowed = !draft_.windowed;
+		UpdateSettingsHighlights();
+	}
+	else if (id == "toggle-customres")
+	{
+		draft_.custom_resolution = !draft_.custom_resolution;
+		if (!draft_.custom_resolution)
+			HideCaret(); // the inputs are disabled; drop the caret overlay
+		if (!draft_.custom_resolution)
+		{
+			// Switching presets back on: make sure a preset is selected.
+			bool matched = false;
+			for (const Resolution& resolution : kResolutions)
+				matched = matched || IsResolution(draft_, resolution);
+			if (!matched)
+			{
+				draft_.width = kDefaultResolution.width;
+				draft_.height = kDefaultResolution.height;
+			}
+			SyncInputsFromDraft();
+		}
+		UpdateSettingsHighlights();
+	}
+	else if (id == "bg-photo")
+	{
+		draft_.background_mode = "photo";
+		PreviewBackgroundFromDraft();
+		UpdateSettingsHighlights();
+	}
+	else if (id == "bg-video")
+	{
+		draft_.background_mode = "video";
+		PreviewBackgroundFromDraft();
+		UpdateSettingsHighlights();
+	}
+	else if (id == "toggle-bg-sound")
+	{
+		draft_.background_sound = !draft_.background_sound;
+		// Mute/unmute the live session instead of restarting the player.
+		if (applied_bg_enable_ && !resolved_video_path_.empty())
+		{
+			video_player_.SetSoundEnabled(draft_.background_sound);
+			applied_bg_sound_ = draft_.background_sound;
+		}
+		UpdateSettingsHighlights();
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Tabs / status
+// ---------------------------------------------------------------------------
+void App::ShowTab(const std::string& tab)
+{
+	HideCaret();
+
+	for (const char* name : { "home", "updates", "settings" })
+	{
+		const bool active = (tab == name);
+		if (Rml::Element* element = Find((std::string("tab-") + name).c_str()))
+			element->SetClass("active", active);
+		if (Rml::Element* element = Find((std::string("page-") + name).c_str()))
+			element->SetClass("active", active);
+	}
+
+	if (tab == "settings")
+		EnterSettings();
+	else if (tab == "updates")
+		RefreshUpdates();
+}
+
+void App::RefreshStatus()
+{
+	const UiStrings& t = T();
+	std::string text;
+	switch (status_kind_)
+	{
+	case StatusKind::Preparing: text = t.status_preparing; break;
+	case StatusKind::CheckLauncher: text = t.status_check_launcher; break;
+	case StatusKind::CheckGame: text = t.status_check_game; break;
+	case StatusKind::UpToDate: text = t.status_up_to_date; break;
+	case StatusKind::UpdatesFailed: text = t.status_updates_failed; break;
+	case StatusKind::Saved: text = t.status_saved; break;
+	case StatusKind::Launching: text = t.status_launching; break;
+	case StatusKind::GameRunning: text = t.status_game_running; break;
+	case StatusKind::Downloading:
+		text = std::string(t.status_downloading) + " " + status_detail_;
+		break;
+	case StatusKind::Custom: text = status_detail_; break;
+	}
+
+	SetText("status-text", text);
+	if (Rml::Element* dot = Find("status-dot"))
+	{
+		dot->SetClass("ok", status_tone_ == "ok");
+		dot->SetClass("warn", status_tone_ == "warn");
+		dot->SetClass("busy", status_tone_ == "busy");
+	}
+}
+
+void App::SetStatus(StatusKind kind, const std::string& detail, const std::string& tone)
+{
+	status_kind_ = kind;
+	status_detail_ = detail;
+	status_tone_ = tone;
+	RefreshStatus();
+}
+
+void App::RefreshPlay()
+{
+	if (Rml::Element* play = Find("btn-play"))
+		play->SetClass("disabled", play_state_ != PlayState::Ready);
+
+	std::string text;
+	switch (play_state_)
+	{
+	case PlayState::Ready: text = T().play; break;
+	case PlayState::Launching: text = std::string(T().please_wait) + "!"; break;
+	case PlayState::Disabled: text = T().please_wait; break;
+	}
+	SetText("play-text", text);
+}
+
+void App::SetPlayEnabled(bool enabled)
+{
+	play_state_ = enabled ? PlayState::Ready : PlayState::Disabled;
+	RefreshPlay();
+}
+
+void App::SetBusy(bool busy)
+{
+	if (Rml::Element* spinner = Find("status-spinner"))
+		spinner->SetClass("hidden", !busy);
+	if (Rml::Element* dot = Find("status-dot"))
+		dot->SetClass("hidden", busy);
+}
+
+void App::SetProgress(double fraction)
+{
+	if (Rml::Element* line = Find("progress-line"))
+	{
+		line->SetClass("hidden", false);
+		line->SetClass("indeterminate", false);
+	}
+	if (Rml::Element* fill = Find("progress-fill"))
+		fill->SetProperty("width", std::to_string(static_cast<int>(fraction * 100.0 + 0.5)) + "%");
+}
+
+void App::HideProgress()
+{
+	if (Rml::Element* line = Find("progress-line"))
+		line->SetClass("hidden", true);
+}
+
+// Swaps the version label for the download read-out while a transfer runs. The
+// status text keeps the animated phase line ("Updating Launcher... 25.4 MB").
+void App::SetDownloadHud(bool on)
+{
+	for (const char* id : { "download-percent", "download-speed" })
+	{
+		if (Rml::Element* element = Find(id))
+			element->SetClass("hidden", !on);
+	}
+	if (Rml::Element* element = Find("version-label"))
+		element->SetClass("hidden", on);
+}
+
+void App::RefreshDownloadHud(int percent, double speed_mb)
+{
+	SetText("download-percent", std::to_string(percent) + "%");
+	SetText("speed-value", FormatSize(static_cast<long long>(speed_mb * 1024.0)) + "/s");
+}
+
+// ---------------------------------------------------------------------------
+// Animated phase line (bottom-left)
+// ---------------------------------------------------------------------------
+void App::ShowPhase(const std::string& base, const std::string& suffix)
+{
+	phase_anim_base_ = base;
+	phase_anim_suffix_ = suffix;
+	phase_anim_timer_ = 0.0;
+	phase_anim_dots_ = 1;
+	phase_anim_active_ = true;
+	RefreshPhaseText();
+}
+
+void App::HidePhase()
+{
+	phase_anim_active_ = false;
+}
+
+void App::TickPhase(double delta_seconds)
+{
+	if (!phase_anim_active_)
+		return;
+	phase_anim_timer_ += delta_seconds;
+	if (phase_anim_timer_ >= 0.35)
+	{
+		phase_anim_timer_ = 0.0;
+		phase_anim_dots_ = (phase_anim_dots_ % 3) + 1; // . .. ... . ..
+		RefreshPhaseText();
+	}
+}
+
+void App::RefreshPhaseText()
+{
+	std::string dots;
+	dots.append(static_cast<std::size_t>(phase_anim_dots_), '.');
+	SetText("status-text", phase_anim_base_ + dots + phase_anim_suffix_);
+}
+
+// ---------------------------------------------------------------------------
+// Custom smooth text caret
+// ---------------------------------------------------------------------------
+void App::ShowCaret(const std::string& input_id, int index)
+{
+	if (input_id != "input-width" && input_id != "input-height")
+		return;
+	const std::string value = ReadInput(input_id.c_str());
+	caret_input_ = input_id;
+	caret_element_ = (input_id == "input-width") ? "caret-width" : "caret-height";
+	caret_index_ = index < 0 ? static_cast<int>(value.size()) : (std::min)(index, static_cast<int>(value.size()));
+	caret_snap_ = true;
+	if (Rml::Element* caret = Find(caret_element_.c_str()))
+		caret->SetClass("on", true);
+}
+
+void App::HideCaret()
+{
+	caret_input_.clear();
+	for (const char* id : { "caret-width", "caret-height" })
+	{
+		if (Rml::Element* element = Find(id))
+			element->SetClass("on", false);
+	}
+}
+
+void App::PlaceCaretFromMouse(const std::string& input_id, float mouse_x)
+{
+	Rml::Element* input = Find(input_id.c_str());
+	if (!input)
+		return;
+	const Rml::String value = ReadInput(input_id.c_str());
+	// The text starts at the input's border-box + border(1) + padding-left(12).
+	const float text_left = input->GetAbsoluteLeft() + 13.0f;
+	const float inside_x = mouse_x - text_left;
+
+	int index = static_cast<int>(value.size());
+	for (int i = 1; i <= static_cast<int>(value.size()); ++i)
+	{
+		const float width = static_cast<float>(
+			Rml::ElementUtilities::GetStringWidth(input, value.substr(0, i).c_str()));
+		if (width >= inside_x)
+		{
+			index = i - 1;
+			break;
+		}
+	}
+	ShowCaret(input_id, index);
+}
+
+void App::TickCaret(double delta_seconds)
+{
+	if (caret_input_.empty())
+		return;
+	Rml::Element* input = Find(caret_input_.c_str());
+	Rml::Element* caret = caret_element_.empty() ? nullptr : Find(caret_element_.c_str());
+	Rml::Element* container = Find("custom-inputs");
+	if (!input || !caret || !container)
+		return;
+
+	const Rml::String value = ReadInput(caret_input_.c_str());
+	const int len = static_cast<int>(value.size());
+	caret_index_ = (std::max)(0, (std::min)(caret_index_, len));
+
+	const float prefix_width = static_cast<float>(
+		Rml::ElementUtilities::GetStringWidth(input, value.substr(0, caret_index_).c_str()));
+	const float input_left = input->GetAbsoluteLeft() - container->GetAbsoluteLeft();
+	// Border-box left + border(1) + padding-left(12), centred on the gap.
+	caret_left_target_ = input_left + 13.0f + prefix_width - 1.0f;
+
+	if (caret_snap_)
+	{
+		caret_left_current_ = caret_left_target_;
+		caret_snap_ = false;
+	}
+	else
+	{
+		const float step = (float)(std::min)(1.0, delta_seconds * 18.0);
+		caret_left_current_ += (caret_left_target_ - caret_left_current_) * step;
+		if (std::fabs(caret_left_target_ - caret_left_current_) < 0.3f)
+			caret_left_current_ = caret_left_target_;
+	}
+
+	caret->SetProperty("left", std::to_string(static_cast<int>(caret_left_current_ + 0.5f)) + "px");
+}
+
+void App::ShowTooltip(const std::string& text, const std::string& anchor_id)
+{
+	Rml::Element* tip = Find("social-tip");
+	if (!tip)
+		return;
+	tip->SetInnerRML(EscapeMarkup(text));
+	tip->SetProperty("left", anchor_id == "link-telegram" ? "52px" : "14px");
+	tip->SetClass("show", true);
+}
+
+void App::HideTooltip()
+{
+	if (Rml::Element* tip = Find("social-tip"))
+		tip->SetClass("show", false);
+}
+
+// ---------------------------------------------------------------------------
+// Localization
+// ---------------------------------------------------------------------------
+void App::ApplyLanguage()
+{
+	const UiStrings& t = T();
+
+	SetText("tab-home", t.tab_home);
+	SetText("tab-updates", t.tab_updates);
+	SetText("tab-settings", t.tab_settings);
+
+	SetText("home-tagline", t.home_tagline);
+	SetText("chip-key-appid", t.chip_appid);
+	SetText("chip-key-resolution", t.chip_resolution);
+	SetText("chip-key-client", t.chip_client);
+
+	SetText("updates-title", t.updates_title);
+	SetText("updates-sub", t.updates_sub);
+	SetText("settings-title", t.settings_title);
+	SetText("settings-sub", t.settings_sub);
+	SetText("btn-save", t.save);
+
+	SetText("card-title-display", t.card_display);
+	SetText("card-title-graphics", t.card_graphics);
+	SetText("card-title-game", t.card_game);
+	SetText("card-title-advanced", t.card_advanced);
+
+	SetText("label-presets", t.label_presets);
+	SetText("label-customres", t.label_custom_res);
+	SetText("label-dx", t.label_dx);
+	SetText("label-language", t.label_language);
+	SetText("label-install", t.label_install);
+	SetText("label-extra", t.label_extra);
+
+	SetText("label-console", t.toggle_console);
+	SetText("label-windowed", t.toggle_windowed);
+	SetText("unit-pixels", t.unit_pixels);
+
+	SetText("card-title-background", t.card_background);
+	SetText("label-bg-sound", t.label_bg_sound);
+	UpdateBackgroundControls();
+
+	RefreshStatus();
+	RefreshPlay();
+	RefreshHome();
+	RefreshVersionLabel();
+	RefreshUpdates();
+}
+
+// ---------------------------------------------------------------------------
+// Home / version
+// ---------------------------------------------------------------------------
+void App::RefreshHome()
+{
+	if (Rml::Element* element = Find("home-resolution"))
+		element->SetInnerRML(std::to_string(config_.width) + " &#215; " + std::to_string(config_.height));
+	SetText("home-game-version", config_.game_version);
+}
+
+void App::RefreshVersionLabel()
+{
+	SetText("version-label", std::string(T().version_prefix) + " " + config_.launcher_version);
+}
+
+// ---------------------------------------------------------------------------
+// Update availability
+// ---------------------------------------------------------------------------
+void App::RefreshAvailability()
+{
+	const UpdateEntry* launcher = database_.Latest(true);
+	const UpdateEntry* game = database_.Latest(false);
+	launcher_update_available_ = launcher && CompareVersions(launcher->version, config_.launcher_version) > 0;
+	game_update_available_ = game && CompareVersions(game->version, config_.game_version) > 0;
+}
+
+const std::string& App::InstalledVersion(const UpdateEntry& entry) const
+{
+	return entry.launcher ? config_.launcher_version : config_.game_version;
+}
+
+bool App::IsAvailable(const UpdateEntry& entry) const
+{
+	return CompareVersions(entry.version, InstalledVersion(entry)) > 0;
+}
+
+std::size_t App::LatestIndex(bool launcher) const
+{
+	const std::vector<UpdateEntry>& entries = database_.Entries();
+	std::size_t best = entries.size();
+	for (std::size_t i = 0; i < entries.size(); ++i)
+	{
+		if (entries[i].launcher != launcher)
+			continue;
+		if (best == entries.size() || CompareVersions(entries[i].version, entries[best].version) > 0)
+			best = i;
+	}
+	return best;
+}
+
+// ---------------------------------------------------------------------------
+// Boot-time check
+// ---------------------------------------------------------------------------
+void App::BeginCheck()
+{
+	phase_ = Phase::CheckingLauncher;
+	phase_timer_ = 0.0;
+	queue_.clear();
+
+	SetPlayEnabled(false);
+	SetBusy(true);
+	SetDownloadHud(false);
+	// The bottom progress line is reserved for real transfers. The boot check
+	// reports through the spinner and the "Checking..." status text, so the
+	// bar must not sweep across the window on every launch (it reads as a
+	// stray line crawling over the video background).
+	if (Rml::Element* line = Find("progress-line"))
+		line->SetClass("indeterminate", false);
+	HideProgress();
+	SetStatus(StatusKind::CheckLauncher);
+	ShowPhase(T().status_check_launcher, "");
+}
+
+void App::TickCheck(double delta_seconds)
+{
+	phase_timer_ += delta_seconds;
+
+	if (phase_ == Phase::CheckingLauncher)
+	{
+		if (phase_timer_ < 0.9)
+			return;
+		phase_ = Phase::CheckingGame;
+		phase_timer_ = 0.0;
+		SetStatus(StatusKind::CheckGame);
+		ShowPhase(T().status_check_game, "");
+		return;
+	}
+
+	// CheckingGame
+	if (phase_timer_ < 1.0)
+		return;
+
+	RefreshAvailability();
+	BuildDownloadQueue();
+
+	if (queue_.empty())
+		FinishBoot();
+	else
+		StartNextDownload();
+}
+
+void App::BuildDownloadQueue()
+{
+	queue_.clear();
+	const std::size_t count = database_.Entries().size();
+
+	// Launcher is checked and installed before game files.
+	if (launcher_update_available_)
+	{
+		const std::size_t index = LatestIndex(true);
+		if (index < count)
+			queue_.push_back(index);
+	}
+	if (game_update_available_)
+	{
+		const std::size_t index = LatestIndex(false);
+		if (index < count)
+			queue_.push_back(index);
+	}
+}
+
+void App::StartNextDownload()
+{
+	if (queue_.empty())
+	{
+		FinishBoot();
+		return;
+	}
+
+	const std::size_t index = queue_.front();
+	queue_.erase(queue_.begin());
+	BeginDownload(index);
+}
+
+// ---------------------------------------------------------------------------
+// Emulated download
+// ---------------------------------------------------------------------------
+void App::BeginDownload(std::size_t entry_index)
+{
+	if (entry_index >= database_.Entries().size() || !IsAvailable(database_.Entries()[entry_index]))
+	{
+		StartNextDownload();
+		return;
+	}
+
+	const UpdateEntry& entry = database_.Entries()[entry_index];
+	download_entry_ = entry_index;
+	phase_ = Phase::Downloading;
+	phase_timer_ = 0.0;
+
+	// Emulated transfer: a realistic ~1.5 MB/s for a large package, capped at
+	// half a minute so the download stage is always visible.
+	const double total_mb = static_cast<double>(entry.size_kb) / 1024.0;
+	download_duration_ = (std::min)(30.0, (std::max)(4.0, total_mb / 1.5));
+
+	SetBusy(true);
+	SetDownloadHud(true);
+	SetProgress(0.0);
+	RefreshDownloadHud(0, total_mb / (std::max)(0.001, download_duration_));
+	SetStatus(StatusKind::Downloading, entry.title);
+	ShowPhase(entry.launcher ? T().phase_updating_launcher : T().phase_updating_game,
+		" (" + FormatSize(entry.size_kb) + ")");
+}
+
+void App::TickDownload(double delta_seconds)
+{
+	phase_timer_ += delta_seconds;
+	const double progress = download_duration_ > 0.0 ? (std::min)(1.0, phase_timer_ / download_duration_) : 1.0;
+	const int percent = static_cast<int>(progress * 100.0 + 0.5);
+
+	const UpdateEntry& entry = database_.Entries()[download_entry_];
+	const double total_mb = static_cast<double>(entry.size_kb) / 1024.0;
+	const double done_mb = progress * total_mb;
+	const double speed_mb = phase_timer_ > 0.25
+		? done_mb / phase_timer_
+		: (download_duration_ > 0.0 ? total_mb / download_duration_ : 0.0);
+
+	SetProgress(progress);
+	RefreshDownloadHud(percent, speed_mb);
+
+	if (progress >= 1.0)
+		FinishDownload();
+}
+
+void App::FinishDownload()
+{
+	const UpdateEntry& entry = database_.Entries()[download_entry_];
+
+	// Emulated payload: a small marker file inside the launcher folder. The
+	// real game files are never modified.
+	const std::string payload_dir = JoinPath(data_dir_, "downloads");
+	EnsureDirectory(payload_dir);
+	WriteTextFile(JoinPath(payload_dir, "payload-" + entry.version + ".txt"),
+		"Emulated payload for " + entry.title + " (" + std::to_string(entry.size_kb) + " KB).\n"
+		"This marker stands in for the downloaded package; no game files are touched.\n");
+
+	if (entry.launcher)
+		config_.launcher_version = entry.version;
+	else
+		config_.game_version = entry.version;
+	config_.Save(config_path_);
+
+	phase_ = Phase::Idle;
+	phase_timer_ = 0.0;
+
+	RefreshAvailability();
+	RefreshHome();
+	RefreshVersionLabel();
+	RefreshUpdates();
+
+	StartNextDownload();
+}
+
+void App::FinishBoot()
+{
+	phase_ = Phase::Idle;
+	phase_timer_ = 0.0;
+	queue_.clear();
+
+	RefreshAvailability();
+	RefreshHome();
+	RefreshVersionLabel();
+	RefreshUpdates();
+
+	SetBusy(false);
+	SetDownloadHud(false);
+	HideProgress();
+
+	const bool pending = launcher_update_available_ || game_update_available_;
+	HidePhase(); // replaced by the final static status
+	SetPlayEnabled(!pending);
+	// Keep the one-time "background video unavailable" note visible: the boot
+	// check finishing must not overwrite it with the generic up-to-date line.
+	if (video_failure_reported_)
+		SetStatus(StatusKind::Custom, T().status_video_failed, "warn");
+	else if (pending)
+		SetStatus(StatusKind::UpdatesFailed, std::string(), "warn");
+	else
+		SetStatus(StatusKind::UpToDate, std::string(), "ok");
+}
+
+// ---------------------------------------------------------------------------
+// Updates tab
+// ---------------------------------------------------------------------------
+void App::RebuildGroups()
+{
+	groups_.clear();
+	for (const std::size_t index : order_)
+	{
+		const UpdateEntry& entry = database_.Entries()[index];
+		if (groups_.empty() || groups_.back().date != entry.date)
+		{
+			DateGroup group;
+			group.date = entry.date;
+			groups_.push_back(group);
+		}
+		groups_.back().entries.push_back(index);
+	}
+}
+
+void App::RefreshUpdates()
+{
+	order_ = database_.OrderNewestFirst();
+	RebuildGroups();
+	if (groups_.empty())
+		selected_ = 0;
+	else if (selected_ >= groups_.size())
+		selected_ = groups_.size() - 1;
+
+	std::string list;
+	for (std::size_t i = 0; i < groups_.size(); ++i)
+	{
+		const DateGroup& group = groups_[i];
+		bool available = false;
+		for (const std::size_t index : group.entries)
+			available = available || IsAvailable(database_.Entries()[index]);
+
+		list += "<div class=\"update-row";
+		if (i == selected_)
+			list += " sel";
+		list += "\" id=\"upd-" + std::to_string(i) + "\">";
+		list += "<div class=\"update-row-date\">" + EscapeMarkup(group.date) + "</div>";
+		if (available)
+			list += "<div class=\"update-badge\">" + EscapeMarkup(T().badge_new) + "</div>";
+		list += "</div>";
+	}
+
+	if (Rml::Element* element = Find("update-list"))
+		element->SetInnerRML(list);
+
+	RefreshUpdateDetail();
+}
+
+void App::RefreshUpdateDetail()
+{
+	Rml::Element* detail = Find("update-detail");
+	if (!detail)
+		return;
+
+	if (groups_.empty() || selected_ >= groups_.size())
+	{
+		detail->SetInnerRML("<div class=\"detail-empty\">" + EscapeMarkup(T().detail_empty) + "</div>");
+		return;
+	}
+
+	const DateGroup& group = groups_[selected_];
+
+	std::string html;
+	html += "<div class=\"detail-date\">" + EscapeMarkup(group.date) + "</div>";
+
+	// Launcher changes first, then game files - matching the coloured sections.
+	for (int pass = 0; pass < 2; ++pass)
+	{
+		const bool want_launcher = (pass == 0);
+		bool any = false;
+		for (const std::size_t index : group.entries)
+			any = any || (database_.Entries()[index].launcher == want_launcher);
+		if (!any)
+			continue;
+
+		const char* kind_class = want_launcher ? "launcher" : "game";
+		const char* title = want_launcher ? T().detail_launcher : T().detail_game;
+
+		html += "<div class=\"detail-section ";
+		html += kind_class;
+		html += "\"><div class=\"detail-section-title ";
+		html += kind_class;
+		html += "\">" + EscapeMarkup(title) + ":</div><div class=\"detail-changes\">";
+
+		for (const std::size_t index : group.entries)
+		{
+			const UpdateEntry& entry = database_.Entries()[index];
+			if (entry.launcher != want_launcher)
+				continue;
+			for (const std::string& change : entry.changes)
+			{
+				html += "<div class=\"detail-change\"><span class=\"bullet\"></span><span class=\"detail-change-text\">";
+				html += EscapeMarkup(change);
+				html += "</span></div>";
+			}
+		}
+		html += "</div></div>";
+	}
+
+	detail->SetInnerRML(html);
+}
+
+// ---------------------------------------------------------------------------
+// Settings tab
+// ---------------------------------------------------------------------------
+void App::EnterSettings()
+{
+	draft_ = config_;
+	ui_lang_ = config_.language;
+	SyncInputsFromDraft();
+	ApplyLanguage();
+	BuildSettingsSegments();
+	UpdateSettingsHighlights();
+	SetText("settings-game-dir", config_.game_dir);
+}
+
+void App::ApplyCustomResolutionState()
+{
+	const bool custom = draft_.custom_resolution;
+
+	for (const char* id : { "input-width", "input-height" })
+	{
+		Rml::Element* element = Find(id);
+		if (!element)
+			continue;
+		if (Rml::ElementFormControl* control = dynamic_cast<Rml::ElementFormControl*>(element))
+			control->SetDisabled(!custom);
+		element->SetClass("disabled", !custom);
+	}
+	if (Rml::Element* row = Find("custom-inputs"))
+		row->SetClass("disabled", !custom);
+}
+
+void App::UpdateSettingsHighlights()
+{
+	for (const Resolution& resolution : kResolutions)
+	{
+		const std::string id = "res-" + std::to_string(resolution.width) + "x" + std::to_string(resolution.height);
+		if (Rml::Element* element = Find(id.c_str()))
+		{
+			element->SetClass("sel", !draft_.custom_resolution && IsResolution(draft_, resolution));
+			element->SetClass("disabled", draft_.custom_resolution);
+		}
+	}
+
+	for (const int level : kDxLevels)
+	{
+		const std::string id = "dx-" + std::to_string(level);
+		if (Rml::Element* element = Find(id.c_str()))
+			element->SetClass("sel", draft_.dxlevel == level);
+	}
+
+	for (int i = 0; i < kLanguageCount; ++i)
+	{
+		const std::string id = "lang-" + std::string(kLanguageCodes[i]);
+		if (Rml::Element* element = Find(id.c_str()))
+			element->SetClass("sel", draft_.language == kLanguageCodes[i]);
+	}
+
+	if (Rml::Element* element = Find("toggle-console"))
+		element->SetClass("on", draft_.console);
+	if (Rml::Element* element = Find("toggle-windowed"))
+		element->SetClass("on", draft_.windowed);
+	if (Rml::Element* element = Find("toggle-customres"))
+		element->SetClass("on", draft_.custom_resolution);
+
+	if (Rml::Element* element = Find("bg-photo"))
+		element->SetClass("sel", draft_.background_mode == "photo");
+	if (Rml::Element* element = Find("bg-video"))
+		element->SetClass("sel", draft_.background_mode == "video");
+	if (Rml::Element* element = Find("toggle-bg-sound"))
+		element->SetClass("on", draft_.background_sound);
+
+	UpdateBackgroundControls();
+
+	ApplyCustomResolutionState();
+}
+
+void App::UpdateBackgroundControls()
+{
+	const bool video = draft_.background_mode == "video";
+
+	// The file row shows the fixed photo/video clip. The path is informational
+	// only: users pick the mode, not the files.
+	SetText("label-bg-file", video ? T().bg_video : T().bg_photo);
+	SetText("bg-file-path", video ? draft_.background_video : std::string("ui/banner.png"));
+
+	// The sound toggle only exists for the video background.
+	if (Rml::Element* toggle = Find("toggle-bg-sound"))
+		toggle->SetClass("hidden", !video);
+}
+
+void App::OnSaveSettings()
+{
+	SyncSettingsInputs();
+	config_ = draft_;
+	config_.Save(config_path_);
+
+	ui_lang_ = config_.language;
+	SyncInputsFromDraft();
+	ApplyLanguage();
+	BuildSettingsSegments();
+	UpdateSettingsHighlights();
+	ApplyBackgroundFromConfig();
+	SetStatus(StatusKind::Saved, std::string(), "ok");
+}
+
+void App::OnFabricateUpdate()
+{
+	const bool launcher = (database_.Entries().size() % 2) == 0;
+	const std::size_t index = database_.Fabricate(launcher);
+	database_.Save(database_path_);
+
+	order_ = database_.OrderNewestFirst();
+	RebuildGroups();
+	for (std::size_t i = 0; i < groups_.size(); ++i)
+	{
+		const std::vector<std::size_t>& entries = groups_[i].entries;
+		if (std::find(entries.begin(), entries.end(), index) != entries.end())
+		{
+			selected_ = i;
+			break;
+		}
+	}
+
+	RefreshAvailability();
+	RefreshUpdates();
+
+	// Re-run the automatic flow so the fabricated update is detected and
+	// installed just like a real one.
+	BeginCheck();
+}
+
+// ---------------------------------------------------------------------------
+// Launch sequence
+// ---------------------------------------------------------------------------
+void App::OnPlay()
+{
+	if (game_.IsRunning())
+		return;
+
+	phase_ = Phase::Launching;
+	phase_timer_ = 0.0;
+	launch_duration_ = 1.8;
+
+	play_state_ = PlayState::Launching;
+	RefreshPlay();
+	SetBusy(true);
+	SetProgress(0.0);
+	SetStatus(StatusKind::Launching);
+}
+
+void App::TickLaunch(double delta_seconds)
+{
+	phase_timer_ += delta_seconds;
+	const double progress = launch_duration_ > 0.0 ? (std::min)(1.0, phase_timer_ / launch_duration_) : 1.0;
+	SetProgress(progress);
+
+	if (progress < 1.0)
+		return;
+
+	// The wait is over: start the game, then close the launcher.
+	std::string error;
+	if (game_.Start(config_, error))
+	{
+		game_running_ = true;
+		phase_ = Phase::Idle;
+		PostMessageW(window_, WM_CLOSE, 0, 0);
+	}
+	else
+	{
+		phase_ = Phase::Idle;
+		phase_timer_ = 0.0;
+		SetBusy(false);
+		HideProgress();
+		SetPlayEnabled(true);
+		SetStatus(StatusKind::Custom, error, "warn");
+	}
+}
+
+void App::PollGame()
+{
+	if (!game_.IsRunning())
+		return;
+	if (game_.PollRunning())
+		return;
+
+	game_running_ = false;
+	SetStatus(StatusKind::UpToDate, std::string(), "ok");
+}
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+Rml::Element* App::Find(const char* id) const
+{
+	return document_ ? document_->GetElementById(id) : nullptr;
+}
+
+void App::SetText(const char* id, const std::string& text)
+{
+	if (Rml::Element* element = Find(id))
+		element->SetInnerRML(EscapeMarkup(text));
+}
+
+std::string App::ReadInput(const char* id) const
+{
+	Rml::Element* element = Find(id);
+	if (!element)
+		return std::string();
+	if (Rml::ElementFormControl* control = dynamic_cast<Rml::ElementFormControl*>(element))
+		return control->GetValue();
+	return element->GetAttribute<Rml::String>("value", "");
+}
+
+void App::WriteInput(const char* id, const std::string& value)
+{
+	Rml::Element* element = Find(id);
+	if (!element)
+		return;
+	if (Rml::ElementFormControl* control = dynamic_cast<Rml::ElementFormControl*>(element))
+		control->SetValue(value);
+	else
+		element->SetAttribute("value", value);
+}
+
+void App::SyncInputsFromDraft()
+{
+	WriteInput("input-width", std::to_string(draft_.width));
+	WriteInput("input-height", std::to_string(draft_.height));
+	WriteInput("input-extra", draft_.extra_args);
+}
+
+void App::SyncSettingsInputs()
+{
+	const int width = std::atoi(ReadInput("input-width").c_str());
+	const int height = std::atoi(ReadInput("input-height").c_str());
+	if (width >= 320)
+		draft_.width = width;
+	if (height >= 200)
+		draft_.height = height;
+	draft_.extra_args = ReadInput("input-extra");
+}
+
+void App::BuildSettingsSegments()
+{
+	std::string resolution;
+	for (const Resolution& preset : kResolutions)
+	{
+		const std::string id = "res-" + std::to_string(preset.width) + "x" + std::to_string(preset.height);
+		resolution += "<div class=\"seg-item\" id=\"" + id + "\">" + std::to_string(preset.width) + " &#215; " + std::to_string(preset.height) + "</div>";
+	}
+	if (Rml::Element* element = Find("seg-resolution"))
+		element->SetInnerRML(resolution);
+
+	std::string dx;
+	for (const int level : kDxLevels)
+		dx += "<div class=\"seg-item\" id=\"dx-" + std::to_string(level) + "\">" + std::to_string(level) + "</div>";
+	if (Rml::Element* element = Find("seg-dx"))
+		element->SetInnerRML(dx);
+
+	std::string language;
+	for (int i = 0; i < kLanguageCount; ++i)
+		language += "<div class=\"seg-item\" id=\"lang-" + std::string(kLanguageCodes[i]) + "\">" + std::string(kLanguageLabels[i]) + "</div>";
+	if (Rml::Element* element = Find("seg-lang"))
+		element->SetInnerRML(language);
+
+	std::string background;
+	background += "<div class=\"seg-item\" id=\"bg-photo\">" + std::string(T().bg_photo) + "</div>";
+	background += "<div class=\"seg-item\" id=\"bg-video\">" + std::string(T().bg_video) + "</div>";
+	if (Rml::Element* element = Find("seg-background"))
+		element->SetInnerRML(background);
+}
+
+// ---------------------------------------------------------------------------
+// Background video
+// ---------------------------------------------------------------------------
+std::string App::ResolveVideoPath(const std::string& path) const
+{
+	if (path.empty())
+		return std::string();
+
+	// Drive-letter or UNC paths are used as-is; everything else lives in the
+	// launcher's own SELauncher folder (next to the exe, or the game folder).
+	if (path.size() >= 2 && path[1] == ':')
+		return path;
+	if (path.size() >= 2 && path[0] == '\\' && path[1] == '\\')
+		return path;
+	return JoinPath(data_dir_, path);
+}
+
+void App::SetVideoClass(bool on)
+{
+	if (Rml::Element* app = Find("app"))
+		app->SetClass("video-bg", on);
+}
+
+void App::SetVideoBackground(bool enable, const std::string& path, bool sound)
+{
+	// No-op when the requested background is already applied.
+	if (enable == applied_bg_enable_ && path == applied_bg_path_ && sound == applied_bg_sound_)
+		return;
+
+	video_player_.Stop();
+	if (render_)
+		render_->ClearBackdrop();
+	SetVideoClass(false);
+	resolved_video_path_.clear();
+	video_active_ = false;
+	video_failure_reported_ = false;
+
+	applied_bg_enable_ = enable;
+	applied_bg_path_ = path;
+	applied_bg_sound_ = sound;
+
+	if (!enable)
+		return;
+
+	const std::string resolved = ResolveVideoPath(path);
+	if (resolved.empty() || !FileExists(resolved))
+	{
+		// Missing/unreadable clip: silent fallback to the photo banner with
+		// a one-time status note.
+		video_failure_reported_ = true;
+		SetStatus(StatusKind::Custom, T().status_video_failed, "warn");
+		return;
+	}
+
+	resolved_video_path_ = resolved;
+	video_player_.Start(resolved, sound);
+}
+
+void App::ApplyBackgroundFromConfig()
+{
+	SetVideoBackground(config_.background_mode == "video", config_.background_video, config_.background_sound);
+}
+
+void App::PreviewBackgroundFromDraft()
+{
+	SetVideoBackground(draft_.background_mode == "video", draft_.background_video, draft_.background_sound);
+}
+
+void App::TickVideo(double /*delta_seconds*/)
+{
+	if (!render_)
+		return;
+
+	const VideoPlayer::State state = video_player_.GetState();
+
+	if (state == VideoPlayer::State::Failed)
+	{
+		// Bad file or missing FFmpeg DLLs: keep the photo background and tell
+		// the user once. Not retried until a setting changes.
+		const bool had_transitioned = video_active_;
+		video_failure_reported_ = true;
+		video_active_ = false;
+		resolved_video_path_.clear();
+		render_->ClearBackdrop();
+		SetVideoClass(false);
+		applied_bg_enable_ = false;
+		if (!had_transitioned)
+		{
+			SetStatus(StatusKind::Custom, T().status_video_failed, "warn");
+		}
+		return;
+	}
+
+	if (state == VideoPlayer::State::Playing && !video_active_)
+	{
+		video_active_ = true;
+		SetVideoClass(true);
+	}
+
+	if (!video_active_)
+		return;
+
+	const double clock = video_player_.GetClock();
+	if (video_player_.PollFrame(clock, video_staging_.data()))
+		render_->SetBackdrop(video_staging_.data());
+}
+
+} // namespace se

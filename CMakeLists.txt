@@ -1,0 +1,160 @@
+cmake_minimum_required(VERSION 3.16)
+
+# RmlUi declares an older cmake_minimum_required; CMake >= 4.0 removed policy
+# compatibility below 3.5, so tell it we accept the 3.5 baseline.
+if(CMAKE_VERSION VERSION_GREATER_EQUAL "4.0")
+	set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING "Minimum policy version for old subprojects" FORCE)
+endif()
+
+# RC is listed so the icon/version resource script is compiled by rc.exe.
+project(SELauncher LANGUAGES CXX RC)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+if(MSVC)
+	# Keep all configurations on /MD so the single FreeType build links cleanly in every config.
+	set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+endif()
+
+# ---------------------------------------------------------------------------
+# Where the game lives. The launcher is installed beside hl2_launcher.exe and
+# keeps its own resources in a SELauncher/ folder next to it.
+# ---------------------------------------------------------------------------
+set(SE_GAME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../Source Advanced V1 - @PowerSiderS (PC)"
+	CACHE PATH "Source Advanced game folder (contains hl2_launcher.exe)")
+
+set(RMLUI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/RmlUi" CACHE PATH "Path to the RmlUi source tree (clone of mikke89/RmlUi)")
+
+# ---------------------------------------------------------------------------
+# FreeType - built beforehand into third_party/prefix (see third_party/README.md)
+# ---------------------------------------------------------------------------
+set(FREETYPE_INCLUDE_DIR_freetype2 "${CMAKE_CURRENT_SOURCE_DIR}/third_party/prefix/include/freetype2" CACHE PATH "FreeType include dir (ft2build.h)")
+set(FREETYPE_INCLUDE_DIR_freetype "${CMAKE_CURRENT_SOURCE_DIR}/third_party/prefix/include" CACHE PATH "FreeType include dir")
+set(FREETYPE_INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/prefix/include/freetype2" CACHE PATH "FreeType include dirs (RmlUi font engine)")
+set(FREETYPE_LIBRARY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/prefix/lib/freetype.lib" CACHE FILEPATH "FreeType static library (Release)")
+set(FREETYPE_LIBRARIES "${FREETYPE_LIBRARY}" CACHE FILEPATH "FreeType libraries")
+
+# ---------------------------------------------------------------------------
+# RmlUi as a static library via add_subdirectory
+# ---------------------------------------------------------------------------
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build RmlUi as a static library" FORCE)
+set(BUILD_SAMPLES OFF CACHE BOOL "Do not build RmlUi samples" FORCE)
+set(BUILD_TESTING OFF CACHE BOOL "Do not build RmlUi tests" FORCE)
+add_subdirectory("${RMLUI_DIR}" RmlUi)
+
+# ---------------------------------------------------------------------------
+# Version resource: the icon path is substituted into a generated .rc.
+# ---------------------------------------------------------------------------
+file(TO_NATIVE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/resources/icon.ico" SEL_ICON_NATIVE)
+string(REPLACE "\\" "\\\\" SEL_ICON_RC "${SEL_ICON_NATIVE}")
+configure_file(
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/launcher.rc.in"
+	"${CMAKE_CURRENT_BINARY_DIR}/launcher.rc"
+	@ONLY)
+
+# ---------------------------------------------------------------------------
+# The launcher executable
+# ---------------------------------------------------------------------------
+add_executable(SELauncher WIN32
+	src/main.cpp
+	src/App.cpp
+	src/Config.cpp
+	src/Json.cpp
+	src/Launch.cpp
+	src/Localization.cpp
+	src/Platform.cpp
+	src/Updates.cpp
+	src/VideoPlayer.cpp
+	src/RenderInterface_D3D11.cpp
+	src/RenderInterface_D3D11.h
+	src/VideoPlayer.h
+	"${CMAKE_CURRENT_BINARY_DIR}/launcher.rc"
+	"${RMLUI_DIR}/Backends/RmlUi_Platform_Win32.cpp"
+)
+
+target_include_directories(SELauncher PRIVATE
+	src
+	"${RMLUI_DIR}/Backends"
+	"${RMLUI_DIR}/Include"
+)
+
+# FFmpeg (LGPL shared DLLs, late-bound at runtime): only enabled when the
+# vendored headers are present. The DLLs themselves are only *copied* next to
+# the exe - the exe never links against them.
+set(FFMPEG_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ffmpeg")
+if(EXISTS "${FFMPEG_DIR}/include")
+	target_include_directories(SELauncher PRIVATE "${FFMPEG_DIR}/include")
+	target_compile_definitions(SELauncher PRIVATE SEL_HAS_FFMPEG=1)
+endif()
+
+target_compile_features(SELauncher PRIVATE cxx_std_17)
+
+# Source and execution character set are UTF-8, matching RmlUi's string model.
+if(MSVC)
+	target_compile_options(SELauncher PRIVATE /utf-8)
+endif()
+
+target_link_libraries(SELauncher PRIVATE
+	RmlCore
+	d3d11 dxgi d3dcompiler dwmapi
+	windowscodecs ole32 shell32 uuid
+)
+
+# ---------------------------------------------------------------------------
+# Deployment: keep the executable + a SELauncher/ resource folder together so
+# the exact same layout works in the build tree and in the game folder.
+# ---------------------------------------------------------------------------
+add_custom_command(TARGET SELauncher POST_BUILD
+	COMMAND "${CMAKE_COMMAND}" -E copy_directory
+		"${CMAKE_CURRENT_SOURCE_DIR}/resources/ui"
+		"$<TARGET_FILE_DIR:SELauncher>/SELauncher/ui"
+	COMMENT "Copying launcher UI resources"
+)
+
+# Copy the FFmpeg shared DLLs (decoders only) + license next to the exe so the
+# SELauncher/ layout is identical in the build tree and the game folder.
+if(EXISTS "${FFMPEG_DIR}/bin")
+	file(GLOB FFMPEG_DLLS
+		"${FFMPEG_DIR}/bin/avcodec-*.dll"
+		"${FFMPEG_DIR}/bin/avformat-*.dll"
+		"${FFMPEG_DIR}/bin/avutil-*.dll"
+		"${FFMPEG_DIR}/bin/swresample-*.dll"
+		"${FFMPEG_DIR}/bin/swscale-*.dll")
+	add_custom_command(TARGET SELauncher POST_BUILD
+		COMMAND "${CMAKE_COMMAND}" -E make_directory
+			"$<TARGET_FILE_DIR:SELauncher>/SELauncher"
+		COMMAND "${CMAKE_COMMAND}" -E copy
+			${FFMPEG_DLLS}
+			"$<TARGET_FILE_DIR:SELauncher>/SELauncher"
+		COMMAND "${CMAKE_COMMAND}" -E copy
+			"${FFMPEG_DIR}/LICENSE.txt"
+			"$<TARGET_FILE_DIR:SELauncher>/SELauncher/FFMPEG_LICENSE.txt"
+		COMMENT "Deploying FFmpeg DLLs"
+	)
+endif()
+
+if(EXISTS "${SE_GAME_DIR}/hl2_launcher.exe")
+	add_custom_command(TARGET SELauncher POST_BUILD
+		COMMAND "${CMAKE_COMMAND}" -E copy
+			"$<TARGET_FILE:SELauncher>"
+			"${SE_GAME_DIR}/SELauncher.exe"
+		COMMAND "${CMAKE_COMMAND}" -E copy_directory
+			"${CMAKE_CURRENT_SOURCE_DIR}/resources/ui"
+			"${SE_GAME_DIR}/SELauncher/ui"
+		COMMENT "Installing SE Launcher into the game folder"
+	)
+	if(EXISTS "${FFMPEG_DIR}/bin")
+		add_custom_command(TARGET SELauncher POST_BUILD
+			COMMAND "${CMAKE_COMMAND}" -E make_directory
+				"${SE_GAME_DIR}/SELauncher"
+			COMMAND "${CMAKE_COMMAND}" -E copy
+				${FFMPEG_DLLS}
+				"${SE_GAME_DIR}/SELauncher"
+			COMMAND "${CMAKE_COMMAND}" -E copy
+				"${FFMPEG_DIR}/LICENSE.txt"
+				"${SE_GAME_DIR}/SELauncher/FFMPEG_LICENSE.txt"
+			COMMENT "Installing FFmpeg DLLs into the game folder"
+		)
+	endif()
+endif()

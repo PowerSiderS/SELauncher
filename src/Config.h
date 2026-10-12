@@ -1,0 +1,48 @@
+/*
+ * Config.h
+ *
+ * The launcher's persisted settings: where the game lives, how to launch it,
+ * and the versions currently installed. Stored as JSON next to the launcher.
+ */
+#pragma once
+
+#include <string>
+
+namespace se {
+
+struct Config {
+	// Folder that contains hl2_launcher.exe (defaults to the launcher's own
+	// folder, which is how the launcher is installed).
+	std::string game_dir;
+
+	// Game launch parameters.
+	int width = 1440;
+	int height = 900;
+	int dxlevel = 90;
+	std::string language = "english";
+	bool console = true;
+	bool windowed = false;          // add -windowed (Launch Game As Windowed)
+	bool custom_resolution = false; // use width/height instead of the presets
+	std::string extra_args;
+
+	// Launcher preferences.
+	std::string channel = "stable";
+
+	// Background artwork: photo (banner.png) or a looping video. The video path
+	// is relative to this SELauncher folder unless absolute.
+	std::string background_mode = "photo"; // "photo" | "video"
+	std::string background_video = "ui/background.mp4";
+	bool background_sound = true;
+
+	// Installed versions, compared against the update catalogue.
+	std::string launcher_version = "1.0.0";
+	std::string game_version = "1.0.0";
+
+	static Config Load(const std::string& path);
+	bool Save(const std::string& path) const;
+
+	// The argument string passed to hl2_launcher.exe (after the exe itself).
+	std::string LaunchArguments() const;
+};
+
+} // namespace se

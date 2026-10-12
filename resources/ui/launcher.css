@@ -1,0 +1,1069 @@
+/* =====================================================================
+   SE Launcher - visual identity
+   Palette: deep charcoal + ClientMod orange, full-window banner artwork.
+   Type:    Rajdhani (display / labels) + Barlow (body).
+   ===================================================================== */
+
+body, div {
+	display: block;
+}
+
+body {
+	margin: 0;
+	padding: 0;
+	font-family: "Barlow";
+	color: #E8EAED;
+}
+
+#app {
+	width: 890px;
+	height: 500px;
+	position: relative;
+	overflow: hidden;
+	background-color: #0E1014;
+	font-family: "Barlow";
+	color: #E8EAED;
+}
+
+/* Video background mode: the D3D11 backdrop quad paints the full window, so
+   hide the photo panel and make the shell transparent to let it show. */
+#app.video-bg {
+	background-color: transparent;
+}
+
+#app.video-bg #banner {
+	display: none;
+}
+
+#app .hidden {
+	display: none;
+}
+
+/* The background-sound toggle sits below the read-only file row and gets a
+   little extra breathing room above it. */
+#toggle-bg-sound {
+	margin-top: 10px;
+}
+
+/* ============================ Background ============================ */
+#banner {
+	position: absolute;
+	top: 0;
+	left: 0;
+	width: 890px;
+	height: 500px;
+	z-index: 0;
+	decorator: image( banner.png cover );
+}
+
+#scrim {
+	position: absolute;
+	top: 0;
+	left: 0;
+	width: 890px;
+	height: 500px;
+	z-index: 1;
+	decorator: gradient( horizontal rgba(8, 9, 12, 240) rgba(8, 9, 12, 120) );
+}
+
+/* ============================ Top bar ============================ */
+#topbar {
+	position: absolute;
+	top: 0;
+	left: 0;
+	width: 890px;
+	height: 46px;
+	z-index: 20;
+	decorator: gradient( horizontal rgba(10, 11, 14, 236) rgba(10, 11, 14, 96) );
+}
+
+/* -- social links start at the top-left corner -- */
+#social {
+	position: absolute;
+	left: 14px;
+	top: 8px;
+	width: 68px;
+	height: 30px;
+}
+
+.social-btn {
+	position: absolute;
+	top: 0;
+	width: 30px;
+	height: 30px;
+	border-radius: 8px;
+	background-color: rgba(255, 255, 255, 18);
+	transition: background-color 0.15s sine-in-out;
+}
+
+.social-btn:hover {
+	background-color: rgba(242, 163, 60, 120);
+}
+
+#link-discord {
+	left: 0;
+}
+
+#link-telegram {
+	left: 38px;
+}
+
+.social-btn img {
+	position: absolute;
+	left: 5px;
+	top: 5px;
+	width: 20px;
+	height: 20px;
+}
+
+/* -- hover tooltip -- */
+#social-tip {
+	position: absolute;
+	left: 14px;
+	top: 47px;
+	padding: 7px 12px;
+	border-radius: 7px;
+	border-left: 3px #F2A33C;
+	background-color: rgba(14, 16, 20, 250);
+	font-family: "Rajdhani";
+	font-size: 12.5px;
+	font-weight: 600;
+	letter-spacing: 0.3px;
+	color: #EDEFF2;
+	display: none;
+	z-index: 60;
+}
+
+#social-tip.show {
+	display: block;
+}
+
+/* -- window controls -- */
+#win-controls {
+	position: absolute;
+	right: 0;
+	top: 0;
+	width: 92px;
+	height: 46px;
+}
+
+.win-btn {
+	position: absolute;
+	top: 0;
+	width: 46px;
+	height: 46px;
+	transition: background-color 0.15s sine-in-out;
+}
+
+.win-btn:hover {
+	background-color: rgba(255, 255, 255, 24);
+}
+
+.win-btn.close:hover {
+	background-color: rgba(210, 68, 56, 240);
+}
+
+#btn-min {
+	left: 0;
+}
+
+#btn-close {
+	left: 46px;
+}
+
+.win-glyph {
+	position: absolute;
+	left: 0;
+	top: 0;
+	width: 46px;
+	height: 46px;
+	line-height: 46px;
+	text-align: center;
+	font-size: 13px;
+	color: #B9BEC5;
+}
+
+/* ============================ Tab bar ============================ */
+#tabbar {
+	position: absolute;
+	top: 46px;
+	left: 0;
+	width: 890px;
+	height: 40px;
+	z-index: 15;
+	decorator: gradient( horizontal rgba(8, 9, 12, 180) rgba(8, 9, 12, 60) );
+}
+
+.tab {
+	position: absolute;
+	top: 0;
+	height: 40px;
+	box-sizing: border-box;
+	line-height: 40px;
+	text-align: center;
+	font-family: "Rajdhani";
+	font-size: 14px;
+	font-weight: 600;
+	letter-spacing: 0.5px;
+	color: #9AA0A6;
+	border-bottom: 2px rgba(0, 0, 0, 0);
+	transition: color 0.15s sine-in-out;
+}
+
+.tab:hover {
+	color: #E8EAED;
+}
+
+.tab.active {
+	color: #F4F6F8;
+	border-bottom: 2px #F2A33C;
+}
+
+#tab-home {
+	left: 26px;
+	width: 72px;
+}
+
+#tab-updates {
+	left: 108px;
+	width: 96px;
+}
+
+#tab-settings {
+	left: 214px;
+	width: 96px;
+}
+
+/* ============================ Pages ============================ */
+#content {
+	position: absolute;
+	top: 86px;
+	left: 0;
+	width: 890px;
+	height: 366px;
+	z-index: 5;
+}
+
+.page {
+	position: absolute;
+	top: 0;
+	left: 0;
+	width: 890px;
+	height: 366px;
+	display: none;
+}
+
+.page.active {
+	display: block;
+	animation: 0.22s page-in;
+}
+
+.page-head {
+	position: absolute;
+	left: 26px;
+	top: 10px;
+}
+
+.page-title {
+	font-family: "Rajdhani";
+	font-size: 24px;
+	font-weight: 700;
+	letter-spacing: 0.5px;
+	color: #F4F6F8;
+}
+
+.page-sub {
+	margin-top: 1px;
+	font-size: 11.5px;
+	color: #828891;
+}
+
+/* ============================ Home ============================ */
+#home {
+	position: absolute;
+	left: 44px;
+	top: 40px;
+	width: 600px;
+}
+
+#home-kicker {
+	font-family: "Rajdhani";
+	font-size: 13px;
+	font-weight: 700;
+	letter-spacing: 5px;
+	color: #F2A33C;
+}
+
+#home-title {
+	margin-top: 0;
+	font-family: "Rajdhani";
+	font-size: 52px;
+	font-weight: 700;
+	letter-spacing: 1px;
+	color: #F7F8FA;
+}
+
+#home-tagline {
+	margin-top: 10px;
+	width: 520px;
+	font-size: 13.5px;
+	line-height: 19px;
+	color: #C2C7CE;
+}
+
+#home-chips {
+	margin-top: 26px;
+}
+
+.chip {
+	display: inline-block;
+	margin-right: 12px;
+	padding: 9px 14px;
+	border-radius: 9px;
+	background-color: rgba(255, 255, 255, 16);
+}
+
+.chip-key {
+	font-family: "Rajdhani";
+	font-size: 10px;
+	font-weight: 600;
+	letter-spacing: 1.5px;
+	color: #8C9199;
+}
+
+.chip-val {
+	margin-top: 3px;
+	font-size: 13px;
+	font-weight: 600;
+	color: #F2F4F6;
+}
+
+/* ============================ Updates ============================ */
+#updates-body {
+	position: absolute;
+	top: 58px;
+	left: 26px;
+	width: 838px;
+	height: 298px;
+}
+
+#update-list {
+	position: absolute;
+	left: 0;
+	top: 0;
+	width: 250px;
+	height: 298px;
+	overflow: auto;
+}
+
+.update-row {
+	position: relative;
+	box-sizing: border-box;
+	height: 46px;
+	margin-bottom: 8px;
+	padding: 0 14px 0 16px;
+	line-height: 46px;
+	border-left: 3px rgba(0, 0, 0, 0);
+	border-radius: 9px;
+	background-color: rgba(17, 20, 26, 214);
+	transition: background-color 0.15s sine-in-out;
+}
+
+.update-row:hover {
+	background-color: rgba(30, 34, 41, 228);
+}
+
+.update-row.sel {
+	background-color: rgba(242, 163, 60, 108);
+	border-left: 3px #F2A33C;
+}
+
+.update-row-date {
+	display: inline-block;
+	font-family: "Rajdhani";
+	font-size: 16px;
+	font-weight: 600;
+	color: #E8EAED;
+}
+
+.update-row.sel .update-row-date {
+	color: #FFF3E2;
+}
+
+.update-badge {
+	position: absolute;
+	right: 14px;
+	top: 13px;
+	padding: 2px 9px;
+	border-radius: 10px;
+	font-family: "Rajdhani";
+	font-size: 9.5px;
+	font-weight: 700;
+	letter-spacing: 1px;
+	background-color: #F2A33C;
+	color: #15161A;
+}
+
+#update-detail-pane {
+	position: absolute;
+	left: 266px;
+	top: 0;
+	width: 572px;
+	height: 298px;
+}
+
+#update-detail {
+	position: absolute;
+	left: 0;
+	top: 0;
+	width: 572px;
+	height: 298px;
+	box-sizing: border-box;
+	padding: 20px 24px;
+	overflow: auto;
+	border-radius: 12px;
+	background-color: rgba(13, 15, 19, 226);
+}
+
+.detail-date {
+	font-family: "Rajdhani";
+	font-size: 22px;
+	font-weight: 700;
+	color: #F4F6F8;
+	animation: 0.22s fade-up;
+}
+
+.detail-section {
+	margin-top: 18px;
+	animation: 0.25s fade-up;
+}
+
+.detail-section:first-child {
+	margin-top: 0;
+}
+
+.detail-section-title {
+	margin-bottom: 9px;
+	font-family: "Rajdhani";
+	font-size: 15px;
+	font-weight: 700;
+	letter-spacing: 0.4px;
+}
+
+.detail-section-title.launcher {
+	color: #6FB6F2;
+}
+
+.detail-section-title.game {
+	color: #B6D94A;
+}
+
+.detail-changes {
+	margin-top: 0;
+}
+
+.detail-change {
+	position: relative;
+	margin-bottom: 9px;
+	padding-left: 18px;
+}
+
+.bullet {
+	position: absolute;
+	left: 0;
+	top: 6px;
+	width: 6px;
+	height: 6px;
+	border-radius: 3px;
+	background-color: #F2A33C;
+}
+
+.detail-section.launcher .bullet {
+	background-color: #6FB6F2;
+}
+
+.detail-section.game .bullet {
+	background-color: #B6D94A;
+}
+
+.detail-change-text {
+	font-size: 13px;
+	line-height: 18px;
+	color: #CFD3D9;
+}
+
+.detail-empty {
+	font-size: 13px;
+	color: #8C9199;
+}
+
+/* ============================ Settings ============================ */
+#settings-body {
+	position: absolute;
+	top: 58px;
+	left: 26px;
+	width: 838px;
+	height: 298px;
+	/* Column A carries Display, Graphics and Background - allow scroll. */
+	overflow-y: auto;
+	scrollbar-size: 12px;
+}
+
+.settings-col {
+	position: relative;
+	float: left;
+	width: 404px;
+}
+
+#settings-col-a {
+}
+
+#settings-col-b {
+	margin-left: 30px;
+}
+
+.card {
+	margin-bottom: 10px;
+	padding: 10px 14px;
+	border-radius: 12px;
+	background-color: rgba(18, 21, 27, 216);
+}
+
+.card-title {
+	margin-bottom: 6px;
+	font-family: "Rajdhani";
+	font-size: 10.5px;
+	font-weight: 700;
+	letter-spacing: 2px;
+	text-transform: uppercase;
+	color: #E0A44F;
+}
+
+.field-label {
+	margin-bottom: 5px;
+	font-family: "Rajdhani";
+	font-size: 10.5px;
+	font-weight: 600;
+	letter-spacing: 1.2px;
+	text-transform: uppercase;
+	color: #828891;
+}
+
+.field-label.spaced {
+	margin-top: 9px;
+}
+
+.field-value {
+	padding: 7px 10px;
+	border-radius: 7px;
+	overflow: hidden;
+	background-color: rgba(255, 255, 255, 10);
+	font-size: 12px;
+	color: #B9BEC5;
+}
+
+.field-value.small {
+	font-size: 11px;
+}
+
+.custom-inputs {
+	position: relative;
+	height: 24px;
+	line-height: 24px;
+}
+
+#custom-inputs.disabled {
+	opacity: 0.55;
+}
+
+/* -- custom smooth text caret (covers the native one for the res fields) -- */
+.caret {
+	position: absolute;
+	top: 6px;
+	width: 2px;
+	height: 15px;
+	border-radius: 1px;
+	background-color: #F2A33C;
+	box-shadow: 0 0 6px rgba(242, 163, 60, 90);
+	display: none;
+	z-index: 5;
+}
+
+.caret.on {
+	display: block;
+	animation: 1.1s caret-blink ease-in-out infinite;
+}
+
+@keyframes caret-blink {
+	0%, 100% { opacity: 1; }
+	50% { opacity: 0.05; }
+}
+
+.field-x {
+	display: inline-block;
+	vertical-align: middle;
+	margin: 0 10px;
+	line-height: 24px;
+	font-size: 14px;
+	color: #828891;
+}
+
+.unit {
+	display: inline-block;
+	vertical-align: middle;
+	margin-left: 10px;
+	line-height: 24px;
+	font-size: 11px;
+	color: #6E747C;
+}
+
+/* -- custom-resolution checkbox -- */
+.check-row {
+	position: relative;
+	margin: 8px 0 12px;
+	padding-left: 32px;
+	height: 22px;
+}
+
+.check-row .check-box,
+.check-row .check-text {
+	cursor: pointer;
+}
+
+.check-box {
+	position: absolute;
+	left: 0;
+	top: 1px;
+	width: 20px;
+	height: 20px;
+	box-sizing: border-box;
+	border-radius: 6px;
+	border: 1px rgba(255, 255, 255, 55);
+	background-color: rgba(255, 255, 255, 12);
+	transition: background-color 0.15s sine-in-out, border-color 0.15s sine-in-out;
+}
+
+.check-row:hover .check-box {
+	border: 1px rgba(255, 255, 255, 115);
+	background-color: rgba(255, 255, 255, 24);
+}
+
+.check-mark {
+	position: absolute;
+	left: 0;
+	top: 0;
+	width: 20px;
+	height: 20px;
+	line-height: 20px;
+	text-align: center;
+	font-size: 12px;
+	font-weight: 700;
+	color: #141519;
+	display: none;
+}
+
+.check-row.on .check-box {
+	background-color: #F2A33C;
+	border: 1px #F7B259;
+	decorator: gradient( vertical #F7B259 #E0902F );
+}
+
+.check-row.on:hover .check-box {
+	background-color: #F7B259;
+}
+
+.check-row.on .check-mark {
+	display: block;
+	animation: 0.18s check-pop;
+}
+
+.check-text {
+	display: inline-block;
+	line-height: 22px;
+	font-family: "Rajdhani";
+	font-size: 13px;
+	font-weight: 600;
+	letter-spacing: 0.4px;
+	color: #B9BEC5;
+	transition: color 0.15s sine-in-out;
+}
+
+.check-row.on .check-text,
+.check-row:hover .check-text {
+	color: #EDEFF2;
+}
+
+/* Selected text: RmlUi derives the selection colour from the inverse of the text
+   colour unless the 'selection' element is styled, so pin it to stay readable. */
+selection {
+	color: #141519;
+	background-color: #F2A33C;
+}
+
+/* A compact field that hugs the digits with a couple of pixels of breathing
+   room. The resolution fields (res-input) swap in asymmetric padding to centre
+   the glyph: RmlUi places input text at the top of the content box using font
+   metrics, not CSS line-height. */
+.text-input {
+	display: inline-block;
+	vertical-align: middle;
+	width: 96px;
+	height: 24px;
+	box-sizing: border-box;
+	padding: 2px 12px;
+	border-radius: 8px;
+	border: 1px rgba(255, 255, 255, 26);
+	background-color: rgba(255, 255, 255, 12);
+	color: #F2F4F6;
+	caret-color: #F2A33C;
+	font-family: "Barlow";
+	font-size: 13px;
+	transition: background-color 0.15s sine-in-out, border-color 0.15s sine-in-out;
+}
+
+.text-input:focus {
+	background-color: rgba(242, 163, 60, 30);
+	border: 1px rgba(242, 163, 60, 150);
+}
+
+.text-input.wide {
+	display: block;
+	width: 100%;
+	margin-top: 6px;
+}
+
+.res-input {
+	width: 96px;
+	/* RmlUi pins input text to the top of the content box, so asymmetric
+	   padding is what actually keeps the digits centred in the field. */
+	padding: 5px 12px 2px;
+	/* A compact line box keeps the selection highlight at digit size. */
+	line-height: 15px;
+	/* The native caret is replaced by the custom smooth caret overlay. */
+	caret-color: transparent;
+}
+
+.text-input.disabled {
+	background-color: rgba(255, 255, 255, 6);
+	border: 1px rgba(255, 255, 255, 10);
+	color: #7B828B;
+}
+
+.seg {
+	height: auto;
+}
+
+.seg-item {
+	display: inline-block;
+	margin: 0 5px 4px 0;
+	padding: 4px 9px;
+	border-radius: 7px;
+	background-color: rgba(255, 255, 255, 12);
+	font-family: "Rajdhani";
+	font-size: 13px;
+	font-weight: 600;
+	color: #B9BEC5;
+	transition: background-color 0.15s sine-in-out;
+}
+
+.seg-item:hover {
+	background-color: rgba(255, 255, 255, 28);
+	color: #EDEFF2;
+}
+
+.seg-item.sel {
+	background-color: #F2A33C;
+	color: #141519;
+}
+
+.seg-item.disabled,
+.seg-item.disabled:hover {
+	background-color: rgba(255, 255, 255, 6);
+	color: #5C626A;
+}
+
+.toggle-row {
+	position: relative;
+	margin-bottom: 6px;
+	padding-left: 46px;
+	height: 18px;
+}
+
+.toggle-box {
+	position: absolute;
+	left: 0;
+	top: 0;
+	width: 34px;
+	height: 18px;
+	border-radius: 10px;
+	background-color: rgba(255, 255, 255, 30);
+	transition: background-color 0.15s sine-in-out;
+}
+
+.toggle-knob {
+	position: absolute;
+	left: 2px;
+	top: 2px;
+	width: 14px;
+	height: 14px;
+	border-radius: 8px;
+	background-color: #E8EAED;
+	transition: left 0.15s sine-in-out;
+}
+
+.toggle-row.on .toggle-box {
+	background-color: #F2A33C;
+}
+
+.toggle-row.on .toggle-knob {
+	left: 17px;
+}
+
+.toggle-text {
+	font-size: 12.5px;
+	color: #CFD3D9;
+}
+
+/* ============================ Buttons ============================ */
+.ghost-btn {
+	padding: 7px 14px;
+	border-radius: 8px;
+	background-color: rgba(255, 255, 255, 18);
+	font-family: "Rajdhani";
+	font-size: 13px;
+	font-weight: 600;
+	letter-spacing: 0.5px;
+	color: #D7DBE0;
+	transition: background-color 0.15s sine-in-out;
+}
+
+.ghost-btn:hover {
+	background-color: rgba(255, 255, 255, 40);
+	color: #F4F6F8;
+}
+
+.ghost-btn.primary {
+	background-color: #F2A33C;
+	color: #15161A;
+}
+
+.ghost-btn.primary:hover {
+	background-color: #FFB65A;
+}
+
+#btn-save {
+	position: absolute;
+	right: 26px;
+	top: 16px;
+}
+
+/* ============================ Bottom bar ============================ */
+#bottombar {
+	position: absolute;
+	left: 0;
+	top: 452px;
+	width: 890px;
+	height: 48px;
+	z-index: 20;
+	decorator: gradient( horizontal rgba(8, 9, 12, 240) rgba(8, 9, 12, 150) );
+}
+
+#status-spinner {
+	display: block;
+	position: absolute;
+	left: 23px;
+	top: 16px;
+	width: 16px;
+	height: 16px;
+	animation: 0.8s spin infinite;
+}
+
+#status-dot {
+	position: absolute;
+	left: 27px;
+	top: 20px;
+	width: 8px;
+	height: 8px;
+	border-radius: 4px;
+	background-color: #7FBF7F;
+}
+
+#status-dot.ok {
+	background-color: #7FBF7F;
+}
+
+#status-dot.warn {
+	background-color: #F9AD3F;
+}
+
+#status-dot.busy {
+	background-color: #5AA0DC;
+}
+
+#status-text {
+	position: absolute;
+	left: 48px;
+	top: 0;
+	height: 48px;
+	line-height: 48px;
+	font-family: "Rajdhani";
+	font-size: 13px;
+	font-weight: 600;
+	letter-spacing: 0.4px;
+	color: #D3D8DE;
+}
+
+/* -- download HUD: phase text (left) - progress % (centre) - speed (right) -- */
+#download-percent {
+	position: absolute;
+	left: 0;
+	top: 0;
+	width: 890px;
+	height: 48px;
+	line-height: 48px;
+	text-align: center;
+	font-family: "Rajdhani";
+	font-size: 15px;
+	font-weight: 700;
+	letter-spacing: 1px;
+	color: #F2A33C;
+}
+
+#download-speed {
+	position: absolute;
+	right: 188px;
+	top: 0;
+	height: 48px;
+	line-height: 48px;
+	font-size: 12px;
+	color: #B9BEC5;
+}
+
+#speed-icon {
+	display: inline-block;
+	vertical-align: middle;
+	width: 14px;
+	height: 14px;
+	margin-right: 6px;
+	margin-top: -3px;
+}
+
+#speed-value {
+	display: inline-block;
+	vertical-align: middle;
+	font-family: "Rajdhani";
+	font-size: 13px;
+	font-weight: 600;
+	color: #D7DBE0;
+}
+
+#version-label {
+	position: absolute;
+	right: 188px;
+	top: 0;
+	height: 48px;
+	line-height: 48px;
+	font-size: 11px;
+	color: #8C9199;
+}
+
+#btn-play {
+	position: absolute;
+	right: 18px;
+	top: 7px;
+	width: 152px;
+	height: 34px;
+	border-radius: 8px;
+	background-color: #E0902F;
+	decorator: gradient( vertical #F7B259 #D9771A );
+	transition: transform 0.12s sine-out, background-color 0.15s sine-in-out;
+}
+
+#btn-play:hover {
+	decorator: gradient( vertical #FFC069 #E8861F );
+	transform: scale(1.035);
+}
+
+#btn-play:active {
+	transform: scale(0.97);
+}
+
+#btn-play.disabled:hover,
+#btn-play.disabled:active {
+	transform: scale(1.0);
+	background-color: rgba(255, 255, 255, 16);
+}
+
+#btn-play.disabled {
+	background-color: rgba(255, 255, 255, 16);
+	decorator: none;
+}
+
+#play-icon {
+	position: absolute;
+	left: 24px;
+	top: 0;
+	height: 34px;
+	line-height: 34px;
+	font-size: 11px;
+	color: #141519;
+}
+
+#play-text {
+	position: absolute;
+	left: 48px;
+	top: 0;
+	height: 34px;
+	line-height: 34px;
+	font-family: "Rajdhani";
+	font-size: 15px;
+	font-weight: 700;
+	letter-spacing: 1.5px;
+	color: #141519;
+}
+
+#btn-play.disabled #play-icon,
+#btn-play.disabled #play-text {
+	color: #7A8087;
+}
+
+/* ============================ Progress line ============================ */
+#progress-line {
+	position: absolute;
+	left: 0;
+	bottom: 0;
+	width: 890px;
+	height: 4px;
+	z-index: 40;
+	overflow: hidden;
+	background-color: rgba(255, 255, 255, 16);
+}
+
+#progress-fill {
+	width: 0%;
+	height: 4px;
+	background-color: #F2A33C;
+	decorator: gradient( horizontal #E0902F #F7B259 );
+}
+
+/* ============================ Animations ============================ */
+@keyframes spin {
+	from { transform: rotate(0deg); }
+	to { transform: rotate(360deg); }
+}
+
+/* -- interface motion -- */
+@keyframes page-in {
+	from { opacity: 0; transform: translateY(10px); }
+	to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes fade-up {
+	from { opacity: 0; transform: translateY(6px); }
+	to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes check-pop {
+	from { transform: scale(0.6); }
+	to { transform: scale(1.0); }
+}
