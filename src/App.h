@@ -116,6 +116,9 @@ private:
 
 	void RefreshAvailability();
 	bool IsAvailable(const UpdateEntry& entry) const;
+	// "NEW" badge logic: an available entry whose notes have not been opened yet.
+	std::string SeenKey(const UpdateEntry& entry) const;
+	bool HasNew(const UpdateEntry& entry) const;
 	const std::string& InstalledVersion(const UpdateEntry& entry) const;
 	std::size_t LatestIndex(bool launcher) const;
 

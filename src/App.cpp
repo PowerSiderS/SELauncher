@@ -403,6 +403,17 @@ void App::OnClick(const std::string& id)
 	{
 		OnSaveSettings();
 	}
+	else if (id == "btn-browse-gdir")
+	{
+		// Let the user move the install folder after the first run; the change
+		// is staged in the settings draft and committed by Save changes.
+		std::string picked;
+		if (PickFolder(T().setup_folder_label, draft_.game_dir, picked))
+		{
+			draft_.game_dir = picked;
+			SetText("settings-game-dir", draft_.game_dir);
+		}
+	}
 	else if (StartsWith(id, "upd-"))
 	{
 		const std::size_t index = static_cast<std::size_t>(std::atoi(id.c_str() + 4));
@@ -416,6 +427,26 @@ void App::OnClick(const std::string& id)
 					row->SetClass("sel", i == index);
 			}
 			selected_ = index;
+
+			// Opening a date's notes clears its "NEW" badge for good.
+			bool changed = false;
+			for (const std::size_t entry_index : groups_[index].entries)
+			{
+				const UpdateEntry& entry = database_.Entries()[entry_index];
+				if (!IsAvailable(entry))
+					continue;
+				const std::string key = SeenKey(entry);
+				if (std::find(config_.seen_updates.begin(), config_.seen_updates.end(), key) == config_.seen_updates.end())
+				{
+					config_.seen_updates.push_back(key);
+					changed = true;
+				}
+			}
+			if (changed)
+				config_.Save(config_path_);
+			if (Rml::Element* badge = Find(("updbadge-" + std::to_string(index)).c_str()))
+				badge->SetProperty("display", "none");
+
 			RefreshUpdateDetail();
 		}
 	}
@@ -800,6 +831,7 @@ void App::ApplyLanguage()
 	SetText("label-dx", t.label_dx);
 	SetText("label-language", t.label_language);
 	SetText("label-install", t.label_install);
+	SetText("btn-browse-gdir", t.setup_browse);
 	SetText("label-extra", t.label_extra);
 
 	SetText("label-console", t.toggle_console);
@@ -851,6 +883,19 @@ const std::string& App::InstalledVersion(const UpdateEntry& entry) const
 bool App::IsAvailable(const UpdateEntry& entry) const
 {
 	return CompareVersions(entry.version, InstalledVersion(entry)) > 0;
+}
+
+std::string App::SeenKey(const UpdateEntry& entry) const
+{
+	return (entry.launcher ? "L:" : "G:") + entry.version;
+}
+
+bool App::HasNew(const UpdateEntry& entry) const
+{
+	if (!IsAvailable(entry))
+		return false;
+	const std::string key = SeenKey(entry);
+	return std::find(config_.seen_updates.begin(), config_.seen_updates.end(), key) == config_.seen_updates.end();
 }
 
 std::size_t App::LatestIndex(bool launcher) const
@@ -1090,17 +1135,17 @@ void App::RefreshUpdates()
 	for (std::size_t i = 0; i < groups_.size(); ++i)
 	{
 		const DateGroup& group = groups_[i];
-		bool available = false;
+		bool has_new = false;
 		for (const std::size_t index : group.entries)
-			available = available || IsAvailable(database_.Entries()[index]);
+			has_new = has_new || HasNew(database_.Entries()[index]);
 
 		list += "<div class=\"update-row";
 		if (i == selected_)
 			list += " sel";
 		list += "\" id=\"upd-" + std::to_string(i) + "\">";
 		list += "<div class=\"update-row-date\">" + EscapeMarkup(group.date) + "</div>";
-		if (available)
-			list += "<div class=\"update-badge\">" + EscapeMarkup(T().badge_new) + "</div>";
+		if (has_new)
+			list += "<div class=\"update-badge\" id=\"updbadge-" + std::to_string(i) + "\">" + EscapeMarkup(T().badge_new) + "</div>";
 		list += "</div>";
 	}
 

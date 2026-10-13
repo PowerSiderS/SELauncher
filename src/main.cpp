@@ -173,7 +173,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int)
 		}
 	}
 
-	// -- Window -------------------------------------------------------------
+	// -- Window class -------------------------------------------------------
 	WNDCLASSEXW wc = {};
 	wc.cbSize = sizeof(wc);
 	wc.style = CS_HREDRAW | CS_VREDRAW | CS_DROPSHADOW;
@@ -189,35 +189,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int)
 		return 1;
 	}
 
-	const int screen_w = GetSystemMetrics(SM_CXSCREEN);
-	const int screen_h = GetSystemMetrics(SM_CYSCREEN);
-	const int pos_x = (screen_w - kWindowWidth) / 2;
-	const int pos_y = (screen_h - kWindowHeight) / 2;
-
-	g_window = CreateWindowExW(0, wc.lpszClassName, L"Source Advanced Launcher", WS_POPUP, pos_x, pos_y,
-		kWindowWidth, kWindowHeight, nullptr, nullptr, hInstance, nullptr);
-	if (!g_window)
-	{
-		MessageBoxW(nullptr, L"Could not create the launcher window.", L"SE Launcher", MB_ICONERROR);
-		return 1;
-	}
-
-	// A plain WS_POPUP window has no non-client frame, so the Direct3D content
-	// is drawn opaque; CS_DROPSHADOW (set on the class above) provides the
-	// desktop shadow without the glass compositing DwmExtendFrameIntoClientArea
-	// would introduce.
-	ShowWindow(g_window, SW_SHOW);
-
-	// -- RmlUi ---------------------------------------------------------------
-	g_system_interface.SetWindow(g_window);
+	// -- RmlUi core + fonts --------------------------------------------------
+	// Neither Rml::Initialise() nor the font faces need a D3D device, so they
+	// run before the launcher window exists.
 	Rml::SetSystemInterface(&g_system_interface);
 	Rml::SetRenderInterface(&g_render_interface);
-
-	if (!g_render_interface.Initialise(g_window, kWindowWidth, kWindowHeight))
-	{
-		MessageBoxW(nullptr, L"Failed to initialise the Direct3D 11 renderer.", L"SE Launcher", MB_ICONERROR);
-		return 1;
-	}
 
 	if (!Rml::Initialise())
 	{
@@ -246,6 +222,36 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int)
 	LoadFontFile("C:/Windows/Fonts/segoeui.ttf", "Segoe UI", 400, true);
 	LoadFontFile("C:/Windows/Fonts/msyh.ttc", "Microsoft YaHei", 400, true);
 	LoadFontFile("C:/Windows/Fonts/simsun.ttc", "SimSun", 400, true);
+
+	// -- Main window ---------------------------------------------------------
+	// The install folder is chosen by the standalone pre-launcher, which also
+	// copies this program into place; the launcher itself only ever runs.
+	const int screen_w = GetSystemMetrics(SM_CXSCREEN);
+	const int screen_h = GetSystemMetrics(SM_CYSCREEN);
+	const int pos_x = (screen_w - kWindowWidth) / 2;
+	const int pos_y = (screen_h - kWindowHeight) / 2;
+
+	g_window = CreateWindowExW(0, wc.lpszClassName, L"Source Advanced Launcher", WS_POPUP, pos_x, pos_y,
+		kWindowWidth, kWindowHeight, nullptr, nullptr, hInstance, nullptr);
+	if (!g_window)
+	{
+		MessageBoxW(nullptr, L"Could not create the launcher window.", L"SE Launcher", MB_ICONERROR);
+		return 1;
+	}
+
+	// A plain WS_POPUP window has no non-client frame, so the Direct3D content
+	// is drawn opaque; CS_DROPSHADOW (set on the class above) provides the
+	// desktop shadow without the glass compositing DwmExtendFrameIntoClientArea
+	// would introduce.
+	ShowWindow(g_window, SW_SHOW);
+
+	g_system_interface.SetWindow(g_window);
+
+	if (!g_render_interface.Initialise(g_window, kWindowWidth, kWindowHeight))
+	{
+		MessageBoxW(nullptr, L"Failed to initialise the Direct3D 11 renderer.", L"SE Launcher", MB_ICONERROR);
+		return 1;
+	}
 
 	g_context = Rml::CreateContext("main", Rml::Vector2i(kWindowWidth, kWindowHeight));
 	if (!g_context)

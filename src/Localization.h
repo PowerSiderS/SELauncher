@@ -88,6 +88,22 @@ struct UiStrings {
 	const char* detail_installed;
 	const char* detail_empty;
 	const char* badge_new;
+
+	// First-run setup window ("pre-launcher").
+	const char* setup_title;
+	const char* setup_heading;
+	const char* setup_sub;
+	const char* setup_folder_label;
+	const char* setup_browse;
+	const char* setup_install;
+	const char* setup_quit;
+	const char* setup_shortcut;
+	const char* setup_download_note;
+	const char* setup_free_prefix;
+	const char* setup_error_path;
+	const char* setup_error_space;
+	const char* setup_installing;
+	const char* setup_error_payload;
 };
 
 const UiStrings& StringsFor(const std::string& code);

@@ -7,6 +7,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 namespace se {
 
@@ -37,6 +38,11 @@ struct Config {
 	// Installed versions, compared against the update catalogue.
 	std::string launcher_version = "1.0.0";
 	std::string game_version = "1.0.0";
+
+	// Update versions whose notes the user has already opened, so the "NEW"
+	// badge stays hidden across restarts. Keys look like "L:1.2.0" (launcher)
+	// or "G:1.0.1" (game files).
+	std::vector<std::string> seen_updates;
 
 	static Config Load(const std::string& path);
 	bool Save(const std::string& path) const;

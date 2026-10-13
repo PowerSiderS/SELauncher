@@ -40,6 +40,18 @@ Config Config::Load(const std::string& path)
 	config.launcher_version = root["launcher_version"].AsString(config.launcher_version);
 	config.game_version = root["game_version"].AsString(config.game_version);
 
+	config.seen_updates.clear();
+	const Json& seen = root["seen_updates"];
+	if (seen.IsArray())
+	{
+		for (std::size_t i = 0; i < seen.Size(); ++i)
+		{
+			const std::string key = seen[i].AsString();
+			if (!key.empty())
+				config.seen_updates.push_back(key);
+		}
+	}
+
 	config.background_mode = root["background_mode"].AsString(config.background_mode);
 	if (config.background_mode != "photo" && config.background_mode != "video")
 		config.background_mode = "photo";
@@ -69,6 +81,11 @@ bool Config::Save(const std::string& path) const
 	root["channel"] = channel;
 	root["launcher_version"] = launcher_version;
 	root["game_version"] = game_version;
+
+	Json seen = Json::MakeArray();
+	for (const std::string& key : seen_updates)
+		seen.Push(key);
+	root["seen_updates"] = seen;
 	root["background_mode"] = background_mode;
 	root["background_video"] = background_video;
 	root["background_sound"] = background_sound;

@@ -75,6 +75,14 @@ public:
 
 	bool Parse(Json& out)
 	{
+		// Tolerate a UTF-8 BOM: Notepad and many editors add one, and a config
+		// saved that way should not be silently ignored.
+		if (end_ - cursor_ >= 3 && static_cast<unsigned char>(cursor_[0]) == 0xEF &&
+			static_cast<unsigned char>(cursor_[1]) == 0xBB && static_cast<unsigned char>(cursor_[2]) == 0xBF)
+		{
+			cursor_ += 3;
+		}
+
 		SkipWhitespace();
 		if (!ParseValue(out))
 			return false;

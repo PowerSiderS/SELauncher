@@ -124,6 +124,7 @@
 							<div class="seg" id="seg-lang"></div>
 							<div class="field-label spaced" id="label-install">Install folder</div>
 							<div class="field-value small" id="settings-game-dir"></div>
+							<div class="ghost-btn mini" id="btn-browse-gdir">Browse...</div>
 						</div>
 						<div class="card">
 							<div class="card-title" id="card-title-advanced">Advanced</div>

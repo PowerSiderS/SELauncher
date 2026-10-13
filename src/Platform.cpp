@@ -4,6 +4,9 @@
 #include "Platform.h"
 
 #include <windows.h>
+#include <shlobj.h>   // SHGetKnownFolderPath + the FOLDERID_* constants
+#include <shobjidl.h> // IFileDialog / IShellLink / IPersistFile
+#include <wrl/client.h>
 
 #include <cstdio>
 #include <vector>
@@ -12,13 +15,18 @@ namespace se {
 
 std::string ExeDirectory()
 {
+	std::string path = ExePath();
+	const std::string::size_type slash = path.find_last_of("\\/");
+	if (slash != std::string::npos)
+		path.erase(slash);
+	return path;
+}
+
+std::string ExePath()
+{
 	wchar_t buffer[MAX_PATH] = {};
 	const DWORD length = GetModuleFileNameW(nullptr, buffer, MAX_PATH);
-	std::wstring path(buffer, buffer + length);
-	const std::wstring::size_type slash = path.find_last_of(L"\\/");
-	if (slash != std::wstring::npos)
-		path.erase(slash);
-	return ToUtf8(path);
+	return ToUtf8(std::wstring(buffer, buffer + length));
 }
 
 std::string JoinPath(const std::string& base, const std::string& leaf)
@@ -123,6 +131,137 @@ std::string FormatSize(long long kilobytes)
 	else
 		std::snprintf(buffer, sizeof(buffer), "%lld KB", kilobytes);
 	return buffer;
+}
+
+std::string FormatBytes(long long bytes)
+{
+	static const char* kUnits[] = { "B", "KB", "MB", "GB", "TB" };
+	double value = static_cast<double>(bytes);
+	int unit = 0;
+	while (value >= 1024.0 && unit < 4)
+	{
+		value /= 1024.0;
+		++unit;
+	}
+	char buffer[64] = {};
+	if (unit == 0)
+		std::snprintf(buffer, sizeof(buffer), "%.0f %s", value, kUnits[unit]);
+	else
+		std::snprintf(buffer, sizeof(buffer), "%.1f %s", value, kUnits[unit]);
+	return buffer;
+}
+
+long long FreeSpaceBytes(const std::string& path)
+{
+	ULARGE_INTEGER free_bytes = {};
+	if (GetDiskFreeSpaceExW(ToWide(path).c_str(), &free_bytes, nullptr, nullptr))
+		return static_cast<long long>(free_bytes.QuadPart);
+	return -1;
+}
+
+// True when `path` exists and a probe file can be created in it.
+static bool IsWritableDirectory(const std::string& path)
+{
+	if (!DirectoryExists(path))
+		return false;
+	const std::string probe = JoinPath(path, ".sel_write_probe.tmp");
+	if (!WriteTextFile(probe, "probe"))
+		return false;
+	DeleteFileW(ToWide(probe).c_str());
+	return true;
+}
+
+std::string DefaultGameInstallDir()
+{
+	// Prefer a games root on the system drive when it already exists and is
+	// writable; probing never creates folders.
+	const std::string games_root = "C:\\Games";
+	if (IsWritableDirectory(games_root))
+		return JoinPath(games_root, "Source Advanced");
+
+	PWSTR documents = nullptr;
+	if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &documents)))
+	{
+		const std::string docs = ToUtf8(documents);
+		CoTaskMemFree(documents);
+		if (IsWritableDirectory(docs))
+			return JoinPath(docs, "Source Advanced");
+	}
+
+	return ExeDirectory();
+}
+
+bool PickFolder(const std::string& title, const std::string& initial, std::string& out)
+{
+	Microsoft::WRL::ComPtr<IFileDialog> dialog;
+	if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))))
+		return false;
+
+	DWORD options = 0;
+	if (FAILED(dialog->GetOptions(&options)))
+		return false;
+	options |= FOS_PICKFOLDERS | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM;
+	if (FAILED(dialog->SetOptions(options)))
+		return false;
+	dialog->SetTitle(ToWide(title).c_str());
+
+	if (!initial.empty())
+	{
+		Microsoft::WRL::ComPtr<IShellItem> item;
+		if (SUCCEEDED(SHCreateItemFromParsingName(ToWide(initial).c_str(), nullptr, IID_PPV_ARGS(&item))))
+			dialog->SetFolder(item.Get());
+	}
+
+	// Everything but S_OK means the dialog was dismissed (e.g. ERROR_CANCELLED).
+	// Own the dialog by the active launcher window so it is centered on it and
+	// stays in front of it.
+	if (dialog->Show(GetActiveWindow()) != S_OK)
+		return false;
+
+	Microsoft::WRL::ComPtr<IShellItem> result;
+	if (FAILED(dialog->GetResult(&result)))
+		return false;
+
+	PWSTR path = nullptr;
+	if (FAILED(result->GetDisplayName(SIGDN_FILESYSPATH, &path)))
+		return false;
+	out = ToUtf8(path);
+	CoTaskMemFree(path);
+	return true;
+}
+
+bool CreateDesktopShortcut(const std::string& name, const std::string& target)
+{
+	PWSTR desktop = nullptr;
+	if (FAILED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &desktop)))
+		return false;
+	const std::wstring desktop_path = desktop;
+	CoTaskMemFree(desktop);
+
+	const std::wstring target_wide = ToWide(target);
+	const std::wstring shortcut_path = desktop_path + L"\\" + ToWide(name) + L".lnk";
+
+	Microsoft::WRL::ComPtr<IShellLinkW> link;
+	if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link))))
+		return false;
+
+	// Start the shortcut in the folder that owns the executable.
+	std::string target_dir = target;
+	const std::string::size_type slash = target_dir.find_last_of("\\/");
+	if (slash != std::string::npos)
+		target_dir.erase(slash);
+	else
+		target_dir.clear();
+
+	link->SetPath(target_wide.c_str());
+	if (!target_dir.empty())
+		link->SetWorkingDirectory(ToWide(target_dir).c_str());
+	link->SetIconLocation(target_wide.c_str(), 0);
+
+	Microsoft::WRL::ComPtr<IPersistFile> persist;
+	if (FAILED(link.As(&persist)))
+		return false;
+	return SUCCEEDED(persist->Save(shortcut_path.c_str(), TRUE));
 }
 
 std::string EscapeMarkup(const std::string& text)

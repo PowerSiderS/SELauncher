@@ -1,0 +1,236 @@
+/* =====================================================================
+   SE Launcher - pre-launcher (installer) window
+   A compact 560x340 frameless shell. Reuses launcher.css for the palette,
+   fonts, buttons and check rows; only the layout lives here.
+   ===================================================================== */
+
+#setup {
+	position: relative;
+	width: 560px;
+	height: 340px;
+	overflow: hidden;
+	background-color: #0E1014;
+	font-family: "Barlow";
+	color: #E8EAED;
+}
+
+/* class scoped to #app in launcher.css; the setup window needs its own. */
+.hidden {
+	display: none;
+}
+
+/* ============================ Top bar ============================ */
+#setup-topbar {
+	position: absolute;
+	top: 0;
+	left: 0;
+	width: 560px;
+	height: 40px;
+	z-index: 20;
+	decorator: gradient( horizontal rgba(16, 18, 22, 255) rgba(12, 13, 16, 220) );
+}
+
+#setup-title {
+	position: absolute;
+	left: 15px;
+	top: 0;
+	height: 40px;
+	line-height: 40px;
+	font-family: "Rajdhani";
+	font-size: 14px;
+	font-weight: 700;
+	letter-spacing: 0.6px;
+	color: #F4F6F8;
+}
+
+#setup-close {
+	position: absolute;
+	top: 0;
+	right: 0;
+	width: 40px;
+	height: 40px;
+}
+
+#setup-close .win-glyph {
+	width: 40px;
+	height: 40px;
+	line-height: 40px;
+	font-size: 12px;
+}
+
+/* ============================ Body ============================ */
+#setup-body {
+	position: absolute;
+	top: 40px;
+	left: 0;
+	width: 560px;
+	height: 300px;
+}
+
+#setup-heading {
+	position: absolute;
+	left: 26px;
+	top: 16px;
+	right: 26px;
+	font-family: "Rajdhani";
+	font-size: 21px;
+	font-weight: 700;
+	letter-spacing: 0.3px;
+	color: #F7F8FA;
+}
+
+#setup-sub {
+	position: absolute;
+	left: 26px;
+	top: 47px;
+	right: 26px;
+	font-size: 12.5px;
+	color: #A7ADB5;
+}
+
+#setup-folder-label {
+	position: absolute;
+	left: 26px;
+	top: 84px;
+	font-family: "Rajdhani";
+	font-size: 12px;
+	font-weight: 600;
+	letter-spacing: 1px;
+	color: #8C9199;
+}
+
+#setup-path {
+	position: absolute;
+	left: 26px;
+	top: 104px;
+	width: 388px;
+	height: 34px;
+	box-sizing: border-box;
+	padding: 9px 12px;
+	border-radius: 8px;
+	border: 1px rgba(255, 255, 255, 26);
+	background-color: rgba(255, 255, 255, 12);
+	color: #F2F4F6;
+	font-size: 12px;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+#setup-browse {
+	position: absolute;
+	left: 420px;
+	top: 104px;
+	width: 114px;
+	height: 34px;
+	padding: 0;
+	line-height: 34px;
+	text-align: center;
+}
+
+#setup-space {
+	position: absolute;
+	left: 26px;
+	top: 146px;
+	font-size: 12px;
+	color: #8C9199;
+}
+
+#setup-download-note {
+	position: absolute;
+	left: 26px;
+	top: 164px;
+	font-size: 12px;
+	color: #6E747C;
+}
+
+#setup-error {
+	position: absolute;
+	left: 26px;
+	top: 184px;
+	right: 26px;
+	font-size: 12px;
+	font-weight: 500;
+	color: #E2574C;
+}
+
+#setup-shortcut {
+	position: absolute;
+	left: 26px;
+	top: 208px;
+	margin: 0;
+}
+
+/* ============================ Actions ============================ */
+#setup-actions {
+	position: absolute;
+	left: 26px;
+	top: 250px;
+	width: 508px;
+	height: 36px;
+}
+
+#setup-quit,
+#setup-install {
+	position: absolute;
+	top: 1px;
+	height: 34px;
+	padding: 0;
+	line-height: 34px;
+	text-align: center;
+}
+
+#setup-quit {
+	right: 132px;
+	width: 100px;
+}
+
+#setup-install {
+	right: 0;
+	width: 120px;
+}
+
+/* ============================ Install progress ============================ */
+#setup-progress {
+	position: absolute;
+	left: 0;
+	top: 0;
+	width: 560px;
+	height: 340px;
+	z-index: 10; /* below the top bar (20) so Close stays clickable */
+	background-color: rgba(9, 10, 13, 240);
+}
+
+#setup-progress-label {
+	position: absolute;
+	left: 40px;
+	right: 40px;
+	top: 150px;
+	text-align: center;
+	font-family: "Rajdhani";
+	font-size: 16px;
+	font-weight: 600;
+	letter-spacing: 0.4px;
+	color: #F2F4F6;
+}
+
+#setup-progress-track {
+	position: absolute;
+	left: 40px;
+	right: 40px;
+	top: 184px;
+	height: 8px;
+	border-radius: 4px;
+	background-color: rgba(255, 255, 255, 22);
+	overflow: hidden;
+}
+
+#setup-progress-fill {
+	position: absolute;
+	left: 0;
+	top: 0;
+	width: 0;
+	height: 8px;
+	border-radius: 4px;
+	background-color: #F2A33C;
+}

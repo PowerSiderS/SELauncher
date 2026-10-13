@@ -53,6 +53,11 @@ configure_file(
 	"${CMAKE_CURRENT_BINARY_DIR}/launcher.rc"
 	@ONLY)
 
+configure_file(
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/prelauncher.rc.in"
+	"${CMAKE_CURRENT_BINARY_DIR}/prelauncher.rc"
+	@ONLY)
+
 # ---------------------------------------------------------------------------
 # The launcher executable
 # ---------------------------------------------------------------------------
@@ -158,3 +163,49 @@ if(EXISTS "${SE_GAME_DIR}/hl2_launcher.exe")
 		)
 	endif()
 endif()
+
+# ---------------------------------------------------------------------------
+# The pre-launcher (installer). A separate program that copies SELauncher.exe
+# + the SELauncher/ assets (built by the SELauncher target, which therefore has
+# to run first) into a folder the user picks, writes the config and starts the
+# launcher. Both executables land in the same output folder, which *is* the
+# distribution layout:
+#     PreLauncher.exe
+#     SELauncher.exe
+#     SELauncher/
+# ---------------------------------------------------------------------------
+add_executable(PreLauncher WIN32
+	src/PreLauncherMain.cpp
+	src/PreLauncher.cpp
+	src/PreLauncher.h
+	src/Config.cpp
+	src/Json.cpp
+	src/Localization.cpp
+	src/Platform.cpp
+	src/RenderInterface_D3D11.cpp
+	src/RenderInterface_D3D11.h
+	src/VideoPlayer.h
+	"${CMAKE_CURRENT_BINARY_DIR}/prelauncher.rc"
+	"${RMLUI_DIR}/Backends/RmlUi_Platform_Win32.cpp"
+)
+
+target_include_directories(PreLauncher PRIVATE
+	src
+	"${RMLUI_DIR}/Backends"
+	"${RMLUI_DIR}/Include"
+)
+
+target_compile_features(PreLauncher PRIVATE cxx_std_17)
+
+if(MSVC)
+	target_compile_options(PreLauncher PRIVATE /utf-8)
+endif()
+
+target_link_libraries(PreLauncher PRIVATE
+	RmlCore
+	d3d11 dxgi d3dcompiler dwmapi
+	windowscodecs ole32 shell32 uuid
+)
+
+# The installer ships beside the launcher it installs.
+add_dependencies(PreLauncher SELauncher)

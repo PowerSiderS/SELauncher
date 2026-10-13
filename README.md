@@ -2,9 +2,11 @@
 
 **SE Launcher** (*Source Engine Launcher*) is a small, frameless Windows
 launcher for the **Source Advanced V1** Counter-Strike: Source Advanced. 
-It replaces the old `launcher.bat`: it checks for launcher and
-game updates on boot, shows what changed, lets you configure the launch, and
-then starts `hl2_launcher.exe`.
+It ships as two programs: a tiny standalone **pre-launcher** (`PreLauncher.exe`)
+that asks where the game should live, installs `SELauncher.exe` + the
+`SELauncher/` assets there and drops a "Source Advanced" desktop shortcut; the
+launcher itself then checks for launcher and game updates on boot, shows what
+changed, lets you configure the launch, and finally starts `hl2_launcher.exe`.
 
 Written in **C++17**, with the UI in **[RmlUi 5.1](https://github.com/mikke89/RmlUi)**
 drawn by a hand-written **Direct3D 11** backend. The window is a frameless
@@ -12,9 +14,15 @@ drawn by a hand-written **Direct3D 11** backend. The window is a frameless
 
 ## Features
 
+- **Pre-launcher** — a standalone installer: pick the install folder (native
+  folder picker, writable + free-space checks), copy `SELauncher.exe` and the
+  `SELauncher/` assets into it, and optionally create the **"Source Advanced"**
+  desktop shortcut. It then starts the freshly installed launcher.
 - **Boot check in two phases** (launcher update, then game files) with a spinner,
   status line and an automatic install; **PLAY** stays disabled until it is done.
-- **Updates tab** — a date-ordered changelog of every entry.
+- **Updates tab** — a date-ordered changelog of every entry. Entries newer than
+  the installed version carry a green-outlined **NEW** badge that disappears once
+  you open that date's notes (and stays gone across restarts).
 - **Settings tab** — resolution presets *plus* custom width × height, DirectX
   level, language (**EN / ZH / PT / RU**), developer console, windowed mode, the
   install folder, and free-form extra launch arguments.
@@ -48,10 +56,18 @@ cmake -S . -B build/launcher -G "Visual Studio 15 2017" -A x64
 cmake --build build/launcher --config Release
 ```
 
-Output: **`build/launcher/Release/SELauncher.exe`**, with a `SELauncher/` resource
-folder (UI + FFmpeg DLLs) next to it. If `SE_GAME_DIR` points at a folder that
-contains `hl2_launcher.exe` (it defaults to the sibling game folder), the build
-also installs the launcher there.
+Output: **`build/launcher/Release/PreLauncher.exe`** and
+**`build/launcher/Release/SELauncher.exe`**, with a `SELauncher/` resource folder
+(UI + FFmpeg DLLs) next to them. Those three items together are the distribution:
+
+```
+PreLauncher.exe     <- run this; installs the two items below into the chosen folder
+SELauncher.exe
+SELauncher/
+```
+
+If `SE_GAME_DIR` points at a folder that contains `hl2_launcher.exe` (it defaults
+to the sibling game folder), the build also installs the launcher there.
 
 Use `-Generator "Visual Studio 17 2022"` (or `16 2019`) with newer toolsets — the
 FreeType build and the launcher must use the same generator.
@@ -60,18 +76,21 @@ FreeType build and the launcher must use the same generator.
 
 ```
 SELauncher/
-├─ CMakeLists.txt              root build (RmlUi + FreeType + launcher target)
-├─ src/                        launcher sources
+├─ CMakeLists.txt              root build (RmlUi + FreeType + PreLauncher/SELauncher targets)
+├─ src/                        sources
 │  ├─ App.*                    UI logic: tabs, update flow, settings, PLAY
 │  ├─ Config.*                 settings model + JSON load/save
 │  ├─ Updates.*                update database and version compare
 │  ├─ Launch.*                 spawns and tracks hl2_launcher.exe
+│  ├─ Platform.*               Win32 helpers: paths, UTF-8 I/O, folder picker, shortcut
+│  ├─ PreLauncher.*            installer window: install folder, assets copy, shortcut
+│  ├─ PreLauncherMain.cpp      installer entry point (shared RmlUi/D3D11 shell)
 │  ├─ VideoPlayer.*            FFmpeg + WASAPI looping video background
 │  ├─ RenderInterface_D3D11.*  Direct3D 11 render interface (incl. WIC images)
-│  └─ main.cpp                 window, input, main loop
+│  └─ main.cpp                 launcher window, input, main loop
 ├─ resources/
 │  ├─ icon.ico                 app / window icon
-│  └─ ui/                      index.rml, launcher.css, fonts, art, background.mp4
+│  └─ ui/                      index.rml, setup.rml, launcher.css, setup.css, fonts, art, video
 ├─ scripts/get_dependencies.ps1
 ├─ third_party/                RmlUi, FreeType, FFmpeg (fetched, gitignored)
 └─ .github/workflows/build.yml GitHub Actions build

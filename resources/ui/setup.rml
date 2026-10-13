@@ -1,0 +1,49 @@
+<rml>
+<head>
+	<title>Source Advanced Setup</title>
+	<link type="text/rcss" href="launcher.css"/>
+	<link type="text/rcss" href="setup.css"/>
+</head>
+<body>
+	<div id="setup">
+
+		<!-- Draggable top bar (see WM_NCHITTEST) with the close button -->
+		<div id="setup-topbar">
+			<div id="setup-title">Source Advanced Setup</div>
+			<div class="win-btn close" id="setup-close"><span class="win-glyph">&#10005;</span></div>
+		</div>
+
+		<div id="setup-body">
+			<div id="setup-heading">Choose where the game is installed</div>
+			<div id="setup-sub">The game files will be downloaded into this folder on first launch.</div>
+
+			<div id="setup-folder-label">Install folder</div>
+			<div id="setup-path"></div>
+			<div class="ghost-btn" id="setup-browse">Browse...</div>
+
+			<div id="setup-space"></div>
+			<div id="setup-download-note">The game will be downloaded into this folder.</div>
+			<div id="setup-error"></div>
+
+			<div class="check-row" id="setup-shortcut">
+				<div class="check-box"><span class="check-mark">&#10003;</span></div>
+				<div class="check-text" id="setup-shortcut-label">Create a "Source Advanced" desktop shortcut</div>
+			</div>
+
+			<div id="setup-actions">
+				<div class="ghost-btn" id="setup-quit">Quit</div>
+				<div class="ghost-btn primary" id="setup-install">Install</div>
+			</div>
+		</div>
+
+		<!-- Covers the window while the launcher + assets are copied -->
+		<div id="setup-progress" class="hidden">
+			<div id="setup-progress-label">Installing...</div>
+			<div id="setup-progress-track">
+				<div id="setup-progress-fill"></div>
+			</div>
+		</div>
+
+	</div>
+</body>
+</rml>
