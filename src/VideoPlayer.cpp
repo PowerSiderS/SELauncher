@@ -71,9 +71,18 @@ namespace se {
 
 namespace {
 
-constexpr int kFrameW = 890;
-constexpr int kFrameH = 500;
+constexpr int kFrameW = kVideoFrameWidth;
+constexpr int kFrameH = kVideoFrameHeight;
 constexpr int kFrameBytes = kFrameW * kFrameH * 4;
+
+// Opening the container and reading the stream info can block for a while on
+// slow disks, network shares or damaged files. The launcher only calls
+// PollFrame() once the state reads Playing, so if that transition is published
+// too early the renderer asks for frames that do not exist yet and the video
+// stays black for seconds after the window appears. Bound the wait so a
+// pathological file degrades to a reported failure instead of a hung thread.
+// App.cpp's kFirstFrameTimeoutSeconds is the outer cap over this one.
+constexpr DWORD kOpenTimeoutMs = 15000;
 
 constexpr UINT32 kSampleRate = 48000; // output rate; matches the device mix format
 constexpr int kChannels = 2;
@@ -84,7 +93,14 @@ constexpr int kChannels = 2;
 // means a frame is presented essentially at its own timestamp, so the picture
 // never drifts far ahead of the sound (which is written from a queue and so
 // plays at the clock).
-constexpr double kPaceAhead = 0.12;
+//
+// The value must stay clearly below one source frame interval. At 60 fps a
+// frame is due every ~16.7ms, so a tolerance near or above that lets a whole
+// interval slip by: the renderer then receives every other frame and the clip
+// visibly plays at 30 fps. 40ms of slack keeps the handoff robust against a
+// missed vsync (including the 30Hz desktops that must run the UI at 30 fps)
+// while still landing each 60 fps frame in its own interval.
+constexpr double kPaceAhead = 0.04;
 
 void SleepMs(DWORD ms)
 {
@@ -371,6 +387,12 @@ struct VideoPlayer::Impl {
 			out_error = "avformat_alloc_context failed";
 			return false;
 		}
+		// Bound the time FFmpeg may spend probing the container: a slow or
+		// damaged file must not leave the worker stuck before the first frame.
+		// (The field is set by value, so it is a private copy of the context.)
+		fmt->interrupt_callback.callback = &Impl::InterruptCb;
+		fmt->interrupt_callback.opaque = &open_deadline;
+
 		if (F(avformat_open_input)(&fmt, path_utf8.c_str(), nullptr, nullptr) < 0)
 		{
 			out_error = "cannot open video file";
@@ -698,6 +720,21 @@ struct VideoPlayer::Impl {
 		LeaveCriticalSection(&audio_lock);
 	}
 
+	// -- bounded open --------------------------------------------------------
+	// Owned by the worker for the duration of OpenFile(), which is the only
+	// place the deadline is read from.
+	double open_deadline = 0.0;
+
+	static int InterruptCb(void* opaque)
+	{
+		const double deadline = *static_cast<double*>(opaque);
+		if (deadline <= 0.0)
+			return 0;
+		LARGE_INTEGER now;
+		QueryPerformanceCounter(&now);
+		return now.QuadPart >= static_cast<LONGLONG>(deadline) ? 1 : 0;
+	}
+
 	void HandleVideoFrame(AVFrame* f)
 	{
 		if (f->width <= 0 || f->height <= 0)
@@ -850,9 +887,24 @@ struct VideoPlayer::Impl {
 
 		std::string open_error;
 		if (!LoadFns())
+		{
 			open_error = "FFmpeg libraries not found";
-		else if (!OpenFile(path, open_error) && open_error.empty())
-			open_error = "Could not open the video file";
+		}
+		else
+		{
+			// Arm the probe deadline only once the FFmpeg entry points exist:
+			// the interrupt callback compares raw performance counters.
+			LARGE_INTEGER freq;
+			LARGE_INTEGER now;
+			QueryPerformanceFrequency(&freq);
+			QueryPerformanceCounter(&now);
+			open_deadline = static_cast<double>(now.QuadPart) +
+				static_cast<double>(freq.QuadPart) * (kOpenTimeoutMs / 1000.0);
+
+			if (!OpenFile(path, open_error) && open_error.empty())
+				open_error = "Could not open the video file";
+		}
+		open_deadline = 0.0;
 
 		if (!open_error.empty())
 		{

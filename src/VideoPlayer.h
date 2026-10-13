@@ -19,6 +19,12 @@
 
 namespace se {
 
+// Size of the backdrop frames the video player hands to the renderer. Both sides
+// of the handoff (the player's scaler and the renderer's dynamic texture) must
+// agree exactly, so the values live here rather than being duplicated.
+constexpr int kVideoFrameWidth = 890;
+constexpr int kVideoFrameHeight = 500;
+
 class VideoPlayer {
 public:
 	VideoPlayer();

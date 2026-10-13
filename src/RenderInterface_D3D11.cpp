@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "Platform.h"
+#include "VideoPlayer.h" // shared backdrop frame dimensions
 
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "ole32.lib")
@@ -725,12 +726,15 @@ void RenderInterface_D3D11::SetBackdrop(const unsigned char* bgra_890x500)
 	if (!device || !device_context || !bgra_890x500)
 		return;
 
-	// Lazy-create the dynamic backdrop texture + SRV.
+	// Lazy-create the dynamic backdrop texture + SRV. The texture matches the
+	// video frame exactly: it is uploaded from an 890x500 BGRA buffer, so a
+	// viewport-sized texture (a larger window) would read past the end of that
+	// buffer. One video pixel is one window pixel, and the quad samples it 1:1.
 	if (!backdrop_texture)
 	{
 		D3D11_TEXTURE2D_DESC td = {};
-		td.Width = (UINT)viewport_width;
-		td.Height = (UINT)viewport_height;
+		td.Width = (UINT)se::kVideoFrameWidth;
+		td.Height = (UINT)se::kVideoFrameHeight;
 		td.MipLevels = 1;
 		td.ArraySize = 1;
 		td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -747,14 +751,14 @@ void RenderInterface_D3D11::SetBackdrop(const unsigned char* bgra_890x500)
 		}
 	}
 
-	const UINT pitch = (UINT)viewport_width * 4;
+	const UINT pitch = (UINT)se::kVideoFrameWidth * 4;
 	D3D11_MAPPED_SUBRESOURCE mapped = {};
 	if (FAILED(device_context->Map(backdrop_texture.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
 		return;
 
 	const unsigned char* src = bgra_890x500;
 	unsigned char* dst = static_cast<unsigned char*>(mapped.pData);
-	for (UINT row = 0; row < (UINT)viewport_height; ++row)
+	for (UINT row = 0; row < (UINT)se::kVideoFrameHeight; ++row)
 	{
 		std::memcpy(dst, src, pitch);
 		src += pitch;

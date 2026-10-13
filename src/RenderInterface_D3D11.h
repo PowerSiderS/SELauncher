@@ -40,8 +40,9 @@ public:
 	// -- Video backdrop -------------------------------------------------------
 
 	/**
-	 * Uploads the next background video frame (890x500 BGRA) as a dynamic
-	 * texture. Lazy-creates the texture + full-window quad on first use.
+	 * Uploads the next background video frame (see kVideoFrameWidth/Height in
+	 * VideoPlayer.h) as a dynamic texture. Lazy-creates the texture +
+	 * full-window quad on first use.
 	 */
 	void SetBackdrop(const unsigned char* bgra_890x500);
 

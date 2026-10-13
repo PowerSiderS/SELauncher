@@ -31,6 +31,14 @@ body {
 	background-color: transparent;
 }
 
+/* First frames of video mode: the clip is still opening (or restarting), so the
+   D3D11 backdrop has nothing to draw yet. Hiding the whole UI for those few
+   frames keeps the opaque launcher from covering the window and then flashing
+   away once the video appears. */
+#app.video-bg.video-loading {
+	visibility: hidden;
+}
+
 #app.video-bg #banner {
 	display: none;
 }

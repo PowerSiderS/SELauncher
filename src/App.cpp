@@ -12,6 +12,7 @@
 #include <iterator>
 #include <RmlUi/Core/Element.h>
 #include <RmlUi/Core/ElementDocument.h>
+#include <RmlUi/Core/ElementText.h>
 #include <RmlUi/Core/ElementUtilities.h>
 #include <RmlUi/Core/Event.h>
 #include <RmlUi/Core/Input.h>
@@ -42,6 +43,14 @@ const int kDxLevels[] = { 80, 81, 90, 95 };
 // Resolution applied when custom resolution is switched off and the current
 // dimensions do not line up with a preset.
 const Resolution kDefaultResolution = { 1440, 900 };
+
+// How long video mode may hide the launcher UI waiting for the first frame.
+// Covers opening the container plus the first decode. Must stay above the
+// worker's own open timeout (kOpenTimeoutMs in VideoPlayer.cpp) so a file the
+// player is still legitimately opening is not killed from here first: the
+// worker reports the precise failure, this cap only catches a worker that
+// stalls past it or a clip that opens but never yields a picture.
+constexpr double kFirstFrameTimeoutSeconds = 20.0;
 
 bool StartsWith(const std::string& text, const char* prefix)
 {
@@ -131,6 +140,12 @@ void App::Start()
 
 void App::Update(double delta_seconds)
 {
+	// Video first: PollFrame() latches the newest due frame, so the sooner it
+	// runs in the frame the smaller the chance that a frame which just became
+	// due is missed and the picture falls behind the sound. The phase line and
+	// caret rebuild RmlUi DOM below, which costs far more than this.
+	TickVideo(delta_seconds);
+
 	if (phase_ == Phase::CheckingLauncher || phase_ == Phase::CheckingGame)
 		TickCheck(delta_seconds);
 	else if (phase_ == Phase::Downloading)
@@ -140,7 +155,6 @@ void App::Update(double delta_seconds)
 
 	TickPhase(delta_seconds);
 	TickCaret(delta_seconds);
-	TickVideo(delta_seconds);
 
 	PollGame();
 }
@@ -644,6 +658,9 @@ void App::TickPhase(double delta_seconds)
 
 void App::RefreshPhaseText()
 {
+	// The base and suffix only change when the phase does, so the animated part
+	// is the dots alone. Everything before the dots is already on screen; the
+	// text node is rewritten in place rather than rebuilding the markup.
 	std::string dots;
 	dots.append(static_cast<std::size_t>(phase_anim_dots_), '.');
 	SetText("status-text", phase_anim_base_ + dots + phase_anim_suffix_);
@@ -1346,8 +1363,21 @@ Rml::Element* App::Find(const char* id) const
 
 void App::SetText(const char* id, const std::string& text)
 {
-	if (Rml::Element* element = Find(id))
-		element->SetInnerRML(EscapeMarkup(text));
+	Rml::Element* element = Find(id);
+	if (!element)
+		return;
+
+	// SetInnerRML reparses the string as markup and dirties layout, which is far
+	// more work than this needs: the status/phase line is rebuilt every ~0.35s
+	// while a check or download runs, and that churn shows up as the backdrop
+	// stuttering. Escaping the text and assigning it as the element's value
+	// skips the markup pass entirely. Callers that genuinely pass markup use
+	// SetInnerRML directly.
+	const Rml::String escaped = EscapeMarkup(text);
+	if (Rml::ElementText* text_element = dynamic_cast<Rml::ElementText*>(element->GetFirstChild()))
+		text_element->SetText(escaped);
+	else
+		element->SetInnerRML(escaped);
 }
 
 std::string App::ReadInput(const char* id) const
@@ -1442,6 +1472,15 @@ void App::SetVideoClass(bool on)
 		app->SetClass("video-bg", on);
 }
 
+void App::SetVideoLoadingClass(bool on)
+{
+	if (on == video_loading_)
+		return;
+	video_loading_ = on;
+	if (Rml::Element* app = Find("app"))
+		app->SetClass("video-loading", on);
+}
+
 void App::SetVideoBackground(bool enable, const std::string& path, bool sound)
 {
 	// No-op when the requested background is already applied.
@@ -1452,8 +1491,13 @@ void App::SetVideoBackground(bool enable, const std::string& path, bool sound)
 	if (render_)
 		render_->ClearBackdrop();
 	SetVideoClass(false);
+	// Drop the loading state too: otherwise leaving video mode while the first
+	// frame is still pending would leave the flag set behind the photo banner.
+	SetVideoLoadingClass(false);
 	resolved_video_path_.clear();
 	video_active_ = false;
+	video_frame_shown_ = false;
+	video_first_frame_deadline_ = 0.0;
 	video_failure_reported_ = false;
 
 	applied_bg_enable_ = enable;
@@ -1475,6 +1519,18 @@ void App::SetVideoBackground(bool enable, const std::string& path, bool sound)
 
 	resolved_video_path_ = resolved;
 	video_player_.Start(resolved, sound);
+
+	// Hold the UI out of the way until the clip's first frame is on screen: the
+	// launcher shell is opaque and would otherwise sit over the backdrop while
+	// the file opens, so the video would only appear seconds later. The deadline
+	// keeps that from becoming permanent if no frame ever arrives.
+	LARGE_INTEGER freq;
+	LARGE_INTEGER now;
+	QueryPerformanceFrequency(&freq);
+	QueryPerformanceCounter(&now);
+	video_first_frame_deadline_ = static_cast<double>(now.QuadPart) / static_cast<double>(freq.QuadPart) +
+		kFirstFrameTimeoutSeconds;
+	SetVideoLoadingClass(true);
 }
 
 void App::ApplyBackgroundFromConfig()
@@ -1487,28 +1543,34 @@ void App::PreviewBackgroundFromDraft()
 	SetVideoBackground(draft_.background_mode == "video", draft_.background_video, draft_.background_sound);
 }
 
+void App::FailVideo(const std::string& message)
+{
+	video_player_.Stop();
+	if (render_)
+		render_->ClearBackdrop();
+	SetVideoClass(false);
+	SetVideoLoadingClass(false); // always put the launcher UI back on screen
+	resolved_video_path_.clear();
+	video_active_ = false;
+	video_frame_shown_ = false;
+	video_first_frame_deadline_ = 0.0;
+	video_failure_reported_ = true;
+	applied_bg_enable_ = false; // so the next settings change re-applies the background
+	SetStatus(StatusKind::Custom, message, "warn");
+}
+
 void App::TickVideo(double /*delta_seconds*/)
 {
 	if (!render_)
 		return;
-
 	const VideoPlayer::State state = video_player_.GetState();
 
 	if (state == VideoPlayer::State::Failed)
 	{
-		// Bad file or missing FFmpeg DLLs: keep the photo background and tell
-		// the user once. Not retried until a setting changes.
-		const bool had_transitioned = video_active_;
-		video_failure_reported_ = true;
-		video_active_ = false;
-		resolved_video_path_.clear();
-		render_->ClearBackdrop();
-		SetVideoClass(false);
-		applied_bg_enable_ = false;
-		if (!had_transitioned)
-		{
-			SetStatus(StatusKind::Custom, T().status_video_failed, "warn");
-		}
+		// Bad file, missing FFmpeg DLLs, or the clip died mid-play: keep the photo
+		// background and say so. Reporting a background that stopped playing is
+		// more useful than failing silently. Not retried until a setting changes.
+		FailVideo(T().status_video_failed);
 		return;
 	}
 
@@ -1518,12 +1580,39 @@ void App::TickVideo(double /*delta_seconds*/)
 		SetVideoClass(true);
 	}
 
+	// The launcher UI is hidden from Start() until the first frame lands, so the
+	// deadline is checked before the Playing gate: a clip that opens cleanly but
+	// never yields a picture (audio-only, damaged stream, decoder spin) must not
+	// leave a blank window, and neither must a worker that stalls before it ever
+	// reports Playing. Both cases land on the same failure path.
+	if (!video_frame_shown_ && video_first_frame_deadline_ > 0.0)
+	{
+		LARGE_INTEGER freq;
+		LARGE_INTEGER now;
+		QueryPerformanceFrequency(&freq);
+		QueryPerformanceCounter(&now);
+		const double seconds = static_cast<double>(now.QuadPart) / static_cast<double>(freq.QuadPart);
+		if (seconds >= video_first_frame_deadline_)
+		{
+			FailVideo(T().status_video_failed);
+			return;
+		}
+	}
+
 	if (!video_active_)
 		return;
 
 	const double clock = video_player_.GetClock();
 	if (video_player_.PollFrame(clock, video_staging_.data()))
+	{
 		render_->SetBackdrop(video_staging_.data());
+		if (!video_frame_shown_)
+		{
+			video_frame_shown_ = true;
+			video_first_frame_deadline_ = 0.0;
+			SetVideoLoadingClass(false);
+		}
+	}
 }
 
 } // namespace se

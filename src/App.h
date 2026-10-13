@@ -97,6 +97,10 @@ private:
 	void PreviewBackgroundFromDraft();
 	/** Advances the player and feeds new frames to the renderer. */
 	void TickVideo(double delta_seconds);
+	/** Hides the UI while video mode has no frame to show yet. */
+	void SetVideoLoadingClass(bool on);
+	/** Puts the launcher back on screen and reports why the video gave up. */
+	void FailVideo(const std::string& message);
 
 	// -- update flow --------------------------------------------------------
 	enum class Phase { CheckingLauncher, CheckingGame, Downloading, Launching, Idle };
@@ -201,6 +205,13 @@ private:
 	std::vector<unsigned char> video_staging_; // 890x500 BGRA
 	std::string resolved_video_path_;          // absolute path of the active clip
 	bool video_active_ = false;                // player Playing + class applied
+	bool video_frame_shown_ = false;           // a backdrop frame reached the renderer
+	bool video_loading_ = false;               // UI hidden until that first frame
+	// Wall-clock deadline for the first frame. The player's own timeout only
+	// bounds opening the container; a clip that opens cleanly but never yields
+	// a picture (audio-only, damaged stream, pathological codec) would leave
+	// the UI hidden forever, so the wait is capped here as well.
+	double video_first_frame_deadline_ = 0.0;
 	bool video_failure_reported_ = false;      // one-time fallback message
 	// The background intent currently applied (so redundant restarts no-op).
 	bool applied_bg_enable_ = false;
