@@ -59,7 +59,9 @@ extern "C" {
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
 #include <libavutil/avutil.h>
+#include <libavutil/buffer.h>
 #include <libavutil/channel_layout.h>
+#include <libavutil/hwcontext.h>
 #include <libavutil/pixdesc.h>
 #include <libavutil/rational.h>
 #include <libswscale/swscale.h>
@@ -87,19 +89,11 @@ constexpr DWORD kOpenTimeoutMs = 15000;
 constexpr UINT32 kSampleRate = 48000; // output rate; matches the device mix format
 constexpr int kChannels = 2;
 
-// Renderer deadline and worker pacing budget: the decoder runs at most this
-// far ahead of the playback clock, and a decoded frame is handed to the
-// renderer once its pts is no longer further ahead than this. Matching the two
-// means a frame is presented essentially at its own timestamp, so the picture
-// never drifts far ahead of the sound (which is written from a queue and so
-// plays at the clock).
-//
-// Keep the single-frame handoff less than one 60fps frame interval ahead of
-// the clock. A larger lead lets the decoder overwrite an unpresented frame
-// before the UI polls it, which can turn a 60fps clip into 30fps playback.
-// Eight milliseconds gives the worker a small scheduling cushion without
-// allowing it to run a whole frame ahead of presentation.
+// Maximum frame lead accepted by the renderer.
 constexpr double kPaceAhead = 0.008;
+// Bound queued frames and decoder lead to avoid bursts.
+constexpr size_t kVideoQueueDepth = 3;
+constexpr double kDecodeAhead = 0.080;
 
 void SleepMs(DWORD ms)
 {
@@ -144,12 +138,17 @@ struct FnTable {
 	int (*avcodec_receive_frame)(AVCodecContext*, AVFrame*) = nullptr;
 	void (*avcodec_flush_buffers)(AVCodecContext*) = nullptr;
 	void (*avcodec_free_context)(AVCodecContext**) = nullptr;
+	const AVCodecHWConfig* (*avcodec_get_hw_config)(const AVCodec*, int) = nullptr;
 	AVPacket* (*av_packet_alloc)(void) = nullptr;
 	void (*av_packet_unref)(AVPacket*) = nullptr;
 	void (*av_packet_free)(AVPacket**) = nullptr;
 	AVFrame* (*av_frame_alloc)(void) = nullptr;
 	void (*av_frame_unref)(AVFrame*) = nullptr;
 	void (*av_frame_free)(AVFrame**) = nullptr;
+	AVBufferRef* (*av_buffer_ref)(const AVBufferRef*) = nullptr;
+	void (*av_buffer_unref)(AVBufferRef**) = nullptr;
+	int (*av_hwdevice_ctx_create)(AVBufferRef**, enum AVHWDeviceType, const char*, AVDictionary*, int) = nullptr;
+	int (*av_hwframe_transfer_data)(AVFrame*, const AVFrame*, int) = nullptr;
 
 	// libavformat
 	AVFormatContext* (*avformat_alloc_context)(void) = nullptr;
@@ -221,6 +220,7 @@ bool LoadFns()
 	LOAD(3, "avcodec_receive_frame", ft.avcodec_receive_frame);
 	LOAD(3, "avcodec_flush_buffers", ft.avcodec_flush_buffers);
 	LOAD(3, "avcodec_free_context", ft.avcodec_free_context);
+	ft.avcodec_get_hw_config = reinterpret_cast<decltype(ft.avcodec_get_hw_config)>(GetProcAddress(g_ffmpeg_modules[3], "avcodec_get_hw_config"));
 	LOAD(3, "av_packet_alloc", ft.av_packet_alloc);
 	LOAD(3, "av_packet_unref", ft.av_packet_unref);
 	LOAD(3, "av_packet_free", ft.av_packet_free);
@@ -228,6 +228,10 @@ bool LoadFns()
 	LOAD(0, "av_frame_alloc", ft.av_frame_alloc);
 	LOAD(0, "av_frame_unref", ft.av_frame_unref);
 	LOAD(0, "av_frame_free", ft.av_frame_free);
+	ft.av_buffer_ref = reinterpret_cast<decltype(ft.av_buffer_ref)>(GetProcAddress(g_ffmpeg_modules[0], "av_buffer_ref"));
+	ft.av_buffer_unref = reinterpret_cast<decltype(ft.av_buffer_unref)>(GetProcAddress(g_ffmpeg_modules[0], "av_buffer_unref"));
+	ft.av_hwdevice_ctx_create = reinterpret_cast<decltype(ft.av_hwdevice_ctx_create)>(GetProcAddress(g_ffmpeg_modules[0], "av_hwdevice_ctx_create"));
+	ft.av_hwframe_transfer_data = reinterpret_cast<decltype(ft.av_hwframe_transfer_data)>(GetProcAddress(g_ffmpeg_modules[0], "av_hwframe_transfer_data"));
 
 	LOAD(4, "avformat_alloc_context", ft.avformat_alloc_context);
 	LOAD(4, "avformat_open_input", ft.avformat_open_input);
@@ -283,11 +287,12 @@ struct VideoPlayer::Impl {
 
 	// Published frame (frame_lock_): worker writes, render thread reads.
 	CRITICAL_SECTION frame_lock;
-	std::vector<unsigned char> frame_bgra; // 890x500 BGRA
-	unsigned long long frame_seq = 0;      // bumped on every published frame
-	unsigned long long frame_seq_given = 0;// last seq handed to the renderer
-	double frame_pts = 0.0;
-	double last_pub_pts = -1.0;            // newest frame pts (pace the worker)
+	struct VideoFrame {
+		double pts = 0.0;
+		std::vector<unsigned char> bgra;
+	};
+	std::deque<VideoFrame> ready_frames;
+	std::deque<std::vector<unsigned char>> free_frame_buffers;
 	bool video_anchor_set = false;
 
 	// Clock + audio state (audio_lock_).
@@ -303,8 +308,14 @@ struct VideoPlayer::Impl {
 		InitializeCriticalSection(&audio_lock);
 		QueryPerformanceFrequency(&qpc_freq);
 		QueryPerformanceCounter(&qpc_time_anchor);
-		frame_bgra.assign(kFrameBytes, 0);
-		line_bgra.assign(kFrameBytes, 0); // swap partner: must stay sized too
+#ifdef SEL_HAS_FFMPEG
+		line_bgra.assign(kFrameBytes, 0);
+		for (size_t i = 0; i < kVideoQueueDepth; ++i)
+		{
+			std::vector<unsigned char> buffer(kFrameBytes, 0);
+			free_frame_buffers.push_back(std::move(buffer));
+		}
+#endif
 	}
 
 	~Impl()
@@ -334,8 +345,14 @@ struct VideoPlayer::Impl {
 	SwrContext* swr = nullptr;
 	AVPacket* packet = nullptr;
 	AVFrame* frame = nullptr;
+	AVFrame* transfer_frame = nullptr;
+	enum AVPixelFormat hw_pix_fmt = AV_PIX_FMT_NONE;
+	enum AVPixelFormat sws_src_fmt = AV_PIX_FMT_NONE;
+	int sws_src_w = 0;
+	int sws_src_h = 0;
+	bool using_hw_decode = false;
 
-	std::vector<unsigned char> line_bgra; // scratch 890x500 BGRA
+	std::vector<unsigned char> line_bgra; // scratch output frame
 	std::vector<unsigned char> audio_scratch;
 
 	int src_w = 0;
@@ -383,6 +400,80 @@ struct VideoPlayer::Impl {
 		return qpc_clock_anchor + NowQpcSeconds();
 	}
 
+	static enum AVPixelFormat SelectHardwareFormat(AVCodecContext* context, const enum AVPixelFormat* formats)
+	{
+		const auto* self = static_cast<const Impl*>(context->opaque);
+		if (!self || !formats)
+			return AV_PIX_FMT_NONE;
+		for (const enum AVPixelFormat* format = formats; *format != AV_PIX_FMT_NONE; ++format)
+		{
+			if (*format == self->hw_pix_fmt)
+				return *format;
+		}
+		return AV_PIX_FMT_NONE;
+	}
+
+	void ConfigureSoftwareThreads(AVCodecContext* context)
+	{
+		SYSTEM_INFO cpu_info = {};
+		GetSystemInfo(&cpu_info);
+		const int cores = static_cast<int>(cpu_info.dwNumberOfProcessors ? cpu_info.dwNumberOfProcessors : 1u);
+		// Limit CPU use while allowing multicore software decode.
+		context->thread_count = (std::min)(cores, 4);
+		context->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
+	}
+
+	bool TryOpenHardwareDecoder(const AVCodec* decoder, const AVCodecParameters* parameters)
+	{
+		if (!F(avcodec_get_hw_config) || !F(av_hwdevice_ctx_create) || !F(av_buffer_ref) ||
+			!F(av_buffer_unref) || !F(av_hwframe_transfer_data))
+			return false;
+
+		for (int i = 0; ; ++i)
+		{
+			const AVCodecHWConfig* config = F(avcodec_get_hw_config)(decoder, i);
+			if (!config)
+				break;
+			// Try D3D11VA before DXVA2 for older Intel GPUs.
+			if ((config->device_type != AV_HWDEVICE_TYPE_D3D11VA &&
+				config->device_type != AV_HWDEVICE_TYPE_DXVA2) ||
+				(config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX) == 0)
+				continue;
+
+			AVBufferRef* device = nullptr;
+			if (F(av_hwdevice_ctx_create)(&device, config->device_type, nullptr, nullptr, 0) < 0 || !device)
+				continue;
+
+			AVCodecContext* candidate = F(avcodec_alloc_context3)(decoder);
+			if (candidate && F(avcodec_parameters_to_context)(candidate, parameters) >= 0)
+			{
+				hw_pix_fmt = config->pix_fmt;
+				candidate->opaque = this;
+				candidate->get_format = &Impl::SelectHardwareFormat;
+				candidate->hw_device_ctx = F(av_buffer_ref)(device);
+				if (candidate->hw_device_ctx && F(avcodec_open2)(candidate, decoder, nullptr) >= 0)
+				{
+					transfer_frame = F(av_frame_alloc)();
+					if (transfer_frame)
+					{
+						vcodec = candidate;
+						using_hw_decode = true;
+						F(av_buffer_unref)(&device);
+						return true;
+					}
+				}
+				F(avcodec_free_context)(&candidate);
+			}
+			else if (candidate)
+			{
+				F(avcodec_free_context)(&candidate);
+			}
+			hw_pix_fmt = AV_PIX_FMT_NONE;
+			F(av_buffer_unref)(&device);
+		}
+		return false;
+	}
+
 	// ----------------------------------------------------------------- FFmpeg
 	bool OpenFile(const std::string& path_utf8, std::string& out_error)
 	{
@@ -417,27 +508,26 @@ struct VideoPlayer::Impl {
 			return false;
 		}
 
-		vcodec = F(avcodec_alloc_context3)(decoder);
-		if (!vcodec)
+		const AVCodecParameters* video_parameters = fmt->streams[vstream]->codecpar;
+		if (!TryOpenHardwareDecoder(decoder, video_parameters))
 		{
-			out_error = "video decoder allocation failed";
-			return false;
-		}
-		if (F(avcodec_parameters_to_context)(vcodec, fmt->streams[vstream]->codecpar) < 0)
-		{
-			out_error = "video parameters failed";
-			return false;
-		}
-		// Background video is small on screen. Keep decoding to one worker on
-		// dual-thread CPUs, and at most two elsewhere, so FFmpeg cannot fan out
-		// across every logical CPU and starve the UI/audio path.
-		SYSTEM_INFO cpu_info = {};
-		GetSystemInfo(&cpu_info);
-		vcodec->thread_count = cpu_info.dwNumberOfProcessors <= 2 ? 1 : 2;
-		if (F(avcodec_open2)(vcodec, decoder, nullptr) < 0)
-		{
-			out_error = "video decoder failed to open";
-			return false;
+			vcodec = F(avcodec_alloc_context3)(decoder);
+			if (!vcodec)
+			{
+				out_error = "video decoder allocation failed";
+				return false;
+			}
+			if (F(avcodec_parameters_to_context)(vcodec, video_parameters) < 0)
+			{
+				out_error = "video parameters failed";
+				return false;
+			}
+			ConfigureSoftwareThreads(vcodec);
+			if (F(avcodec_open2)(vcodec, decoder, nullptr) < 0)
+			{
+				out_error = "video decoder failed to open";
+				return false;
+			}
 		}
 
 		src_w = vcodec->width;
@@ -458,14 +548,6 @@ struct VideoPlayer::Impl {
 		crop_h &= ~1;
 		crop_x = ((src_w - crop_w) / 2) & ~1;
 		crop_y = ((src_h - crop_h) / 2) & ~1;
-
-		sws = F(sws_getContext)(crop_w, crop_h, vcodec->pix_fmt, kFrameW, kFrameH, AV_PIX_FMT_BGRA,
-			SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
-		if (!sws)
-		{
-			out_error = "scaler creation failed";
-			return false;
-		}
 
 		packet = F(av_packet_alloc)();
 		frame = F(av_frame_alloc)();
@@ -602,7 +684,18 @@ struct VideoPlayer::Impl {
 		padded_frames = 0;
 		fifo.clear();
 		video_anchor_set = false;
-		last_pub_pts = -1.0;
+	}
+
+	void ClearVideoFrames()
+	{
+		EnterCriticalSection(&frame_lock);
+		while (!ready_frames.empty())
+		{
+			free_frame_buffers.push_back(std::move(ready_frames.front().bgra));
+			ready_frames.pop_front();
+		}
+		video_anchor_set = false;
+		LeaveCriticalSection(&frame_lock);
 	}
 
 	// Audio is best-effort. If WASAPI refuses to start, or the endpoint
@@ -735,6 +828,7 @@ struct VideoPlayer::Impl {
 		ReleaseAudio(); // fresh, silent buffer for the restart
 		ResetClockAnchors();
 		LeaveCriticalSection(&audio_lock);
+		ClearVideoFrames();
 	}
 
 	// -- bounded open --------------------------------------------------------
@@ -755,14 +849,68 @@ struct VideoPlayer::Impl {
 		return now.QuadPart >= static_cast<LONGLONG>(deadline) ? 1 : 0;
 	}
 
-	void HandleVideoFrame(AVFrame* f)
+	bool WaitForVideoCapacity(double pts)
+	{
+		while (!stop.load())
+		{
+			EnterCriticalSection(&frame_lock);
+			const bool queue_has_room = ready_frames.size() < kVideoQueueDepth;
+			const bool clock_anchored = video_anchor_set;
+			LeaveCriticalSection(&frame_lock);
+
+			EnterCriticalSection(&audio_lock);
+			const double clock = ClockLocked();
+			AudioPump();
+			LeaveCriticalSection(&audio_lock);
+
+			if (queue_has_room && (!clock_anchored || pts <= clock + kDecodeAhead))
+				return true;
+			SleepMs(1);
+		}
+		return false;
+	}
+
+	void HandleVideoFrame(AVFrame* f, const AVFrame* timestamp_source = nullptr)
 	{
 		if (f->width <= 0 || f->height <= 0)
 			return;
 
+		const AVFrame* ts_frame = timestamp_source ? timestamp_source : f;
+		int64_t ts = ts_frame->best_effort_timestamp;
+		if (ts == AV_NOPTS_VALUE)
+			ts = ts_frame->pts;
+		double pts = 0.0;
+		if (ts != AV_NOPTS_VALUE)
+			pts = static_cast<double>(ts) * av_q2d(fmt->streams[vstream]->time_base);
+		if (!WaitForVideoCapacity(pts))
+			return;
+
+		const enum AVPixelFormat src_fmt = static_cast<enum AVPixelFormat>(f->format);
+		if (!sws || src_fmt != sws_src_fmt || f->width != sws_src_w || f->height != sws_src_h)
+		{
+			if (sws)
+				F(sws_freeContext)(sws);
+			src_w = f->width;
+			src_h = f->height;
+			const double scale = (std::max)(static_cast<double>(kFrameW) / src_w,
+				static_cast<double>(kFrameH) / src_h);
+			crop_w = (std::max)(2, static_cast<int>(kFrameW / scale)) & ~1;
+			crop_h = (std::max)(2, static_cast<int>(kFrameH / scale)) & ~1;
+			crop_w = (std::min)(crop_w, src_w & ~1);
+			crop_h = (std::min)(crop_h, src_h & ~1);
+			crop_x = ((src_w - crop_w) / 2) & ~1;
+			crop_y = ((src_h - crop_h) / 2) & ~1;
+			sws = F(sws_getContext)(crop_w, crop_h, src_fmt, kFrameW, kFrameH, AV_PIX_FMT_BGRA,
+				SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
+			sws_src_fmt = src_fmt;
+			sws_src_w = src_w;
+			sws_src_h = src_h;
+			if (!sws)
+				return;
+		}
+
 		// Cover-crop the source rectangle straight into the 890x500 BGRA
 		// line buffer (single sws_scale pass through source offsets).
-		const enum AVPixelFormat src_fmt = static_cast<enum AVPixelFormat>(f->format);
 		const AVPixFmtDescriptor* desc = F(av_pix_fmt_desc_get)(src_fmt);
 		int hshift = 0;
 		int vshift = 0;
@@ -788,14 +936,6 @@ struct VideoPlayer::Impl {
 		const int scale_ret = F(sws_scale)(sws, src_data, src_linesize, 0, crop_h, dst_data, dst_linesize);
 		if (scale_ret <= 0)
 			return; // nothing was written: do not publish a stale/empty buffer
-
-		int64_t ts = f->best_effort_timestamp;
-		if (ts == AV_NOPTS_VALUE)
-			ts = f->pts;
-		double pts = 0.0;
-		if (ts != AV_NOPTS_VALUE)
-			pts = static_cast<double>(ts) * av_q2d(fmt->streams[vstream]->time_base);
-
 		EnterCriticalSection(&frame_lock);
 		if (!video_anchor_set)
 		{
@@ -810,10 +950,15 @@ struct VideoPlayer::Impl {
 			qpc_clock_anchor = pts;
 			LeaveCriticalSection(&audio_lock);
 		}
-		frame_bgra.swap(line_bgra);
-		frame_pts = pts;
-		frame_seq++;
-		last_pub_pts = pts;
+		VideoFrame published;
+		published.pts = pts;
+		published.bgra.swap(line_bgra);
+		ready_frames.push_back(std::move(published));
+		if (!free_frame_buffers.empty())
+		{
+			line_bgra.swap(free_frame_buffers.back());
+			free_frame_buffers.pop_back();
+		}
 		LeaveCriticalSection(&frame_lock);
 	}
 
@@ -881,6 +1026,8 @@ struct VideoPlayer::Impl {
 			F(sws_freeContext)(sws);
 		if (frame)
 			F(av_frame_free)(&frame);
+		if (transfer_frame)
+			F(av_frame_free)(&transfer_frame);
 		if (packet)
 			F(av_packet_free)(&packet);
 		if (acodec)
@@ -892,9 +1039,14 @@ struct VideoPlayer::Impl {
 		swr = nullptr;
 		sws = nullptr;
 		frame = nullptr;
+		transfer_frame = nullptr;
 		packet = nullptr;
 		acodec = nullptr;
 		vcodec = nullptr;
+		hw_pix_fmt = AV_PIX_FMT_NONE;
+		sws_src_fmt = AV_PIX_FMT_NONE;
+		sws_src_w = sws_src_h = 0;
+		using_hw_decode = false;
 		fmt = nullptr;
 		vstream = -1;
 		astream = -1;
@@ -942,39 +1094,6 @@ struct VideoPlayer::Impl {
 
 		while (!stop.load())
 		{
-			// Pace: hold the decoder close to the playback clock so the
-			// picture never drifts far ahead of the sound and PollFrame's
-			// handoff tolerance (kPaceAhead) can always be met.
-			EnterCriticalSection(&frame_lock);
-			const double last = last_pub_pts;
-			LeaveCriticalSection(&frame_lock);
-			EnterCriticalSection(&audio_lock);
-			const double clock = ClockLocked();
-			// Keep the device fed from the queue even while we are not decoding
-			// (e.g. pace-napping on a video burst), so the sound never stutters.
-			AudioPump();
-			LeaveCriticalSection(&audio_lock);
-			if (last >= 0.0 && last > clock + kPaceAhead)
-			{
-				// Nap in short slices, re-checking the live clock between them
-				// and refilling the audio device. This device's buffer is only
-				// ~22ms, so a single long sleep would let it run dry (the sound
-				// would play at well under real time). Re-reading the clock each
-				// slice also bounds any timer-granularity overshoot (Windows may
-				// sleep much longer than the requested 5ms). The larger WASAPI
-				// buffer absorbs the short intervals between these pumps.
-				for (;;)
-				{
-					SleepMs(5);
-					EnterCriticalSection(&audio_lock);
-					const double c = ClockLocked();
-					AudioPump();
-					LeaveCriticalSection(&audio_lock);
-					if (stop.load() || !(last > c + kPaceAhead))
-						break;
-				}
-			}
-
 			const int read = F(av_read_frame)(fmt, packet);
 			if (read == AVERROR_EOF)
 			{
@@ -1008,7 +1127,19 @@ struct VideoPlayer::Impl {
 				if (F(avcodec_send_packet)(vcodec, packet) == 0)
 				{
 					while (F(avcodec_receive_frame)(vcodec, frame) == 0)
-						HandleVideoFrame(frame);
+					{
+						if (using_hw_decode && frame->format == hw_pix_fmt)
+						{
+							F(av_frame_unref)(transfer_frame);
+							if (F(av_hwframe_transfer_data)(transfer_frame, frame, 0) >= 0)
+								HandleVideoFrame(transfer_frame, frame);
+							F(av_frame_unref)(transfer_frame);
+						}
+						else
+						{
+							HandleVideoFrame(frame);
+						}
+					}
 				}
 				F(av_frame_unref)(frame);
 			}
@@ -1079,6 +1210,7 @@ void VideoPlayer::Start(const std::string& path, bool sound)
 	impl_->SetState(State::Starting, std::string());
 
 #ifdef SEL_HAS_FFMPEG
+	impl_->ClearVideoFrames();
 	impl_->thread = CreateThread(nullptr, 0, &Impl::ThreadProc, impl_, 0, nullptr);
 #else
 	impl_->SetState(State::Failed, "FFmpeg support is not built in");
@@ -1170,11 +1302,18 @@ bool VideoPlayer::PollFrame(double clock_seconds, unsigned char* out_bgra)
 
 	bool copied = false;
 	EnterCriticalSection(&impl_->frame_lock);
-	if (impl_->frame_seq > impl_->frame_seq_given && impl_->frame_pts <= clock_seconds + kPaceAhead &&
-		impl_->frame_bgra.size() >= kFrameBytes && impl_->frame_bgra.data() != nullptr)
+	const double deadline = clock_seconds + kPaceAhead;
+	while (impl_->ready_frames.size() > 1 && impl_->ready_frames[1].pts <= deadline)
 	{
-		std::memcpy(out_bgra, impl_->frame_bgra.data(), kFrameBytes);
-		impl_->frame_seq_given = impl_->frame_seq;
+		impl_->free_frame_buffers.push_back(std::move(impl_->ready_frames.front().bgra));
+		impl_->ready_frames.pop_front();
+	}
+	if (!impl_->ready_frames.empty() && impl_->ready_frames.front().pts <= deadline &&
+		impl_->ready_frames.front().bgra.size() >= kFrameBytes)
+	{
+		std::memcpy(out_bgra, impl_->ready_frames.front().bgra.data(), kFrameBytes);
+		impl_->free_frame_buffers.push_back(std::move(impl_->ready_frames.front().bgra));
+		impl_->ready_frames.pop_front();
 		copied = true;
 	}
 	LeaveCriticalSection(&impl_->frame_lock);
