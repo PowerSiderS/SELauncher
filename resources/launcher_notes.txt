@@ -1,0 +1,20 @@
+# Release notes for the launcher itself, embedded into every build.
+#
+# These are compiled into SELauncher.exe, so a launcher can only ever describe
+# versions up to its own: build 1.0.2 carries the notes for 1.0.2 and every
+# version before it. That is deliberate - it means a release cannot be
+# previewed before it is installed, and the Updates tab cannot be faked by
+# editing a file on the client.
+#
+# Format:
+#   a line with only digits and dots starts a version block;
+#   every following non-blank line is one change;
+#   blank lines and lines starting with '#' are ignored.
+#
+# Add a block for each release, newest at the top. Which blocks you keep is up
+# to you: they are only messages, and the version this build reports as its own
+# comes from SE_LAUNCHER_VERSION in CMakeLists.txt, not from here. The server
+# copy of a version's notes is preferred anyway; these are the offline fallback.
+
+1.0.0
+First public build of the SE Launcher.

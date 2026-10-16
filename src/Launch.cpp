@@ -27,7 +27,7 @@ bool GameLauncher::Start(const Config& config, std::string& error)
 	const std::string executable = JoinPath(config.game_dir, "hl2_launcher.exe");
 	if (!FileExists(executable))
 	{
-		error = "hl2_launcher.exe was not found in the game folder.";
+		error = "hl2_launcher.exe was not found in " + config.game_dir;
 		return false;
 	}
 

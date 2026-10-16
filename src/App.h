@@ -20,6 +20,7 @@
 #include "Launch.h"
 #include "Localization.h"
 #include "Updates.h"
+#include "Updater.h"
 #include "VideoPlayer.h"
 
 class RenderInterface_D3D11;
@@ -107,12 +108,24 @@ private:
 
 	void BeginCheck();
 	void TickCheck(double delta_seconds);
-	void BuildDownloadQueue();
-	void StartNextDownload();
-	void BeginDownload(std::size_t entry_index);
-	void TickDownload(double delta_seconds);
-	void FinishDownload();
 	void FinishBoot();
+
+	// Switches boot phase and (only on a real change) its status line.
+	void SetPhase(Phase phase, StatusKind status, const std::string& phase_line);
+	// Applies a freshly fetched updates.json to the catalogue and the UI.
+	void ApplyRemoteCatalogue(const std::string& json);
+	// Real transfer HUD, driven by the background Updater.
+	void BeginRemoteDownload(const UpdateProgress& progress);
+	void TickRemoteDownload(const UpdateProgress& progress, double delta_seconds);
+	void FinishRemoteDownload(const UpdateProgress& progress);
+
+	// Boot runs two update passes: the launcher bundle first (so a freshly
+	// updated launcher is what goes on to touch the game), then the game files.
+	void StartLauncherPass();
+	void StartGamePass();
+	void FinishLauncherPass(const UpdateProgress& progress);
+	void ApplyLauncherUpdate(const std::string& version);
+	void ReconcileLauncherSwap(const std::string& marker_path);
 
 	void RefreshAvailability();
 	bool IsAvailable(const UpdateEntry& entry) const;
@@ -120,6 +133,10 @@ private:
 	std::string SeenKey(const UpdateEntry& entry) const;
 	bool HasNew(const UpdateEntry& entry) const;
 	const std::string& InstalledVersion(const UpdateEntry& entry) const;
+	// The changes to show for an entry once it is installed. For the launcher
+	// these come from the notes compiled into this build, falling back to the
+	// catalogue only for versions this build predates.
+	std::vector<std::string> NotesFor(const UpdateEntry& entry) const;
 	std::size_t LatestIndex(bool launcher) const;
 
 	// -- actions ------------------------------------------------------------
@@ -174,10 +191,29 @@ private:
 
 	Phase phase_ = Phase::Idle;
 	double phase_timer_ = 0.0;
-	double download_duration_ = 1.0;
 	double launch_duration_ = 1.8;
-	std::size_t download_entry_ = 0;
-	std::vector<std::size_t> queue_; // database indices queued for install
+
+	// Real download engine and the state the render thread keeps about it.
+	Updater updater_;
+	bool updater_active_ = false;
+	bool catalogue_consumed_ = false;
+
+	// Which boot pass the updater is currently running.
+	enum class BootPass {
+		Launcher,
+		Game,
+		Done,
+	};
+	BootPass boot_pass_ = BootPass::Game;
+
+	// Launcher self-update staging: the new bundle is assembled here first, then
+	// swapped over the live install by a small script once this process exits.
+	std::string stage_dir_;
+	std::string stage_state_path_;
+	std::string stage_marker_path_;
+	long long speed_last_bytes_ = 0;
+	double speed_bps_ = 0.0;
+	double speed_timer_ = 0.0;
 
 	StatusKind status_kind_ = StatusKind::Preparing;
 	std::string status_detail_;

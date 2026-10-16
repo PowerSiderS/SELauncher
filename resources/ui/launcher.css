@@ -347,6 +347,9 @@ body {
 }
 
 /* ============================ Updates ============================ */
+/* The list and the detail pane share one band that fills the page, so the
+   freed space below is not left as a bare gap. 58 + 298 + 10 = the page's
+   366px height, matching the bottom margin the Settings page uses. */
 #updates-body {
 	position: absolute;
 	top: 58px;
@@ -367,6 +370,13 @@ body {
 .update-row {
 	position: relative;
 	box-sizing: border-box;
+	/* Explicit width, not the default. This list is an `overflow: auto`
+	   container, and RmlUi sizes a scroll container's children from its first
+	   child, so an auto-width row collapses to just its padding (30px) and the
+	   date text spills outside the box. A collapsed box also stops being a hit
+	   target, which is why these rows could not be clicked or hovered at all.
+	   250px list minus the 15px scrollbar. */
+	width: 235px;
 	height: 46px;
 	margin-bottom: 8px;
 	padding: 0 14px 0 16px;
@@ -410,6 +420,14 @@ body {
 	font-weight: 700;
 	letter-spacing: 1px;
 	background-color: transparent;
+	/* Do not add a `solid` keyword here. RmlUi has no border-style at all:
+	   `border` is parsed as border-top: (border-top-width, border-top-color),
+	   so `border: 1px solid #3FB950` feeds `solid` into the colour slot, the
+	   parse fails, and RmlUi silently discards the entire declaration --
+	   leaving the badge with no green box, only the NEW text. The
+	   width + colour form below is the RmlUi spelling; it is what every other
+	   border in this file uses. (A web browser would reject it, but this
+	   stylesheet is only ever read by RmlUi.) */
 	border: 1px #3FB950;
 	color: #3FB950;
 }
@@ -433,6 +451,15 @@ body {
 	overflow: auto;
 	border-radius: 12px;
 	background-color: rgba(13, 15, 19, 226);
+}
+
+/* A scroll container sizes its children from the first child, which squeezes
+   the wrapping note text into that first child's width (the short date line).
+   Pin the content width so notes lay out across the whole pane. */
+#update-detail > .detail-date,
+#update-detail > .detail-section,
+#update-detail > .detail-empty {
+	width: 524px;
 }
 
 .detail-date {
@@ -500,6 +527,15 @@ body {
 	font-size: 13px;
 	line-height: 18px;
 	color: #CFD3D9;
+}
+
+/* "installed" / "installing automatically", shown beside the section's version. */
+.detail-state {
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.8px;
+	text-transform: uppercase;
+	color: #8C9199;
 }
 
 .detail-empty {

@@ -173,19 +173,23 @@ static bool IsWritableDirectory(const std::string& path)
 
 std::string DefaultGameInstallDir()
 {
-	// Prefer a games root on the system drive when it already exists and is
-	// writable; probing never creates folders.
-	const std::string games_root = "C:\\Games";
-	if (IsWritableDirectory(games_root))
-		return JoinPath(games_root, "Source Advanced");
+	// The launcher's canonical install location.
+	const std::string target = "C:\\SourceAdvanced";
 
+	// Probe the real target rather than a file in C:\ - Windows lets a standard
+	// (non-admin) user create a *folder* at the drive root but not a file there,
+	// so the old file probe made installs wrongly fall back to Documents.
+	if (DirectoryExists(target) || EnsureDirectory(target))
+		return target;
+
+	// No permission to create it at the drive root: fall back to Documents.
 	PWSTR documents = nullptr;
 	if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &documents)))
 	{
 		const std::string docs = ToUtf8(documents);
 		CoTaskMemFree(documents);
 		if (IsWritableDirectory(docs))
-			return JoinPath(docs, "Source Advanced");
+			return JoinPath(docs, "SourceAdvanced");
 	}
 
 	return ExeDirectory();

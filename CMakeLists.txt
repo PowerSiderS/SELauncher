@@ -44,6 +44,20 @@ set(BUILD_TESTING OFF CACHE BOOL "Do not build RmlUi tests" FORCE)
 add_subdirectory("${RMLUI_DIR}" RmlUi)
 
 # ---------------------------------------------------------------------------
+# The release this build is. A fresh install records this as the version it
+# already contains, so it MUST match the version you publish: if it lags
+# behind, the launcher thinks it is older than the release it just installed
+# and downloads that release all over again. Bump this one line when cutting a
+# release; the notes text and the exe's file properties do not set it.
+# ---------------------------------------------------------------------------
+set(SE_LAUNCHER_VERSION "1.0.5" CACHE STRING
+	"Launcher release version that this build reports as its own")
+
+# The same value in the 1,0,5,0 form a VERSIONINFO resource wants.
+string(REPLACE "." "," SE_LAUNCHER_VERSION_RC "${SE_LAUNCHER_VERSION}")
+set(SE_LAUNCHER_VERSION_RC "${SE_LAUNCHER_VERSION_RC},0")
+
+# ---------------------------------------------------------------------------
 # Version resource: the icon path is substituted into a generated .rc.
 # ---------------------------------------------------------------------------
 file(TO_NATIVE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/resources/icon.ico" SEL_ICON_NATIVE)
@@ -59,6 +73,26 @@ configure_file(
 	@ONLY)
 
 # ---------------------------------------------------------------------------
+# The launcher's own release notes are compiled into the executable. Because
+# they are part of this build, a launcher can never describe a version newer
+# than itself, and nothing on disk can be edited to fabricate them.
+# ---------------------------------------------------------------------------
+# file(READ) runs at configure time only, so without this a notes edit would be
+# ignored until someone happened to re-run cmake by hand. Setting the property
+# makes the file a dependency of the build system itself: saving it re-runs the
+# configure step, and the regenerated .gen.cpp then recompiles.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+	"${CMAKE_CURRENT_SOURCE_DIR}/resources/launcher_notes.txt")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/resources/launcher_notes.txt" SE_LAUNCHER_NOTES)
+if(SE_LAUNCHER_NOTES MATCHES "\\)SE_NOTES\"")
+	message(FATAL_ERROR "resources/launcher_notes.txt must not contain the raw string terminator )SE_NOTES\"")
+endif()
+configure_file(
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/LauncherNotes.gen.cpp.in"
+	"${CMAKE_CURRENT_BINARY_DIR}/LauncherNotes.gen.cpp"
+	@ONLY)
+
+# ---------------------------------------------------------------------------
 # The launcher executable
 # ---------------------------------------------------------------------------
 add_executable(SELauncher WIN32
@@ -68,13 +102,24 @@ add_executable(SELauncher WIN32
 	src/Json.cpp
 	src/Launch.cpp
 	src/Localization.cpp
+	src/LauncherNotes.cpp
+	src/LauncherNotes.h
+	src/Manifest.cpp
+	src/Manifest.h
+	src/Net.cpp
+	src/Net.h
 	src/Platform.cpp
+	src/Sha256.cpp
+	src/Sha256.h
 	src/Updates.cpp
+	src/Updater.cpp
+	src/Updater.h
 	src/VideoPlayer.cpp
 	src/RenderInterface_D3D11.cpp
 	src/RenderInterface_D3D11.h
 	src/VideoPlayer.h
 	"${CMAKE_CURRENT_BINARY_DIR}/launcher.rc"
+	"${CMAKE_CURRENT_BINARY_DIR}/LauncherNotes.gen.cpp"
 	"${RMLUI_DIR}/Backends/RmlUi_Platform_Win32.cpp"
 )
 
@@ -104,6 +149,7 @@ target_link_libraries(SELauncher PRIVATE
 	RmlCore
 	d3d11 dxgi d3dcompiler dwmapi
 	windowscodecs ole32 shell32 uuid
+	winhttp bcrypt
 )
 
 # ---------------------------------------------------------------------------
@@ -182,6 +228,12 @@ add_executable(PreLauncher WIN32
 	src/Json.cpp
 	src/Localization.cpp
 	src/Platform.cpp
+	# The installer writes the fresh config, so it has to know which version the
+	# launcher it is copying was cut as: without these it would stamp the
+	# default and the installed launcher would fetch that release all over.
+	src/LauncherNotes.cpp
+	src/Updates.cpp
+	"${CMAKE_CURRENT_BINARY_DIR}/LauncherNotes.gen.cpp"
 	src/RenderInterface_D3D11.cpp
 	src/RenderInterface_D3D11.h
 	src/VideoPlayer.h

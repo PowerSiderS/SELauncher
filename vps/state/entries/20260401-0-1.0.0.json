@@ -1,0 +1,12 @@
+    {
+      "version": "1.0.0",
+      "date": "01-04-2026",
+      "channel": "stable",
+      "title": "Launcher 1.0.0",
+      "kind": "launcher",
+      "size_kb": 20480,
+      "manifest": "",
+      "changes": [
+        "First public build of the SE Launcher."
+      ]
+    }

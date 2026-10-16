@@ -10,8 +10,8 @@
 1 ICON "@SEL_ICON_RC@"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,0,0,0
- PRODUCTVERSION 1,0,0,0
+ FILEVERSION @SE_LAUNCHER_VERSION_RC@
+ PRODUCTVERSION @SE_LAUNCHER_VERSION_RC@
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -24,11 +24,11 @@ BEGIN
 		BEGIN
 			VALUE "CompanyName", "SE Launcher"
 			VALUE "FileDescription", "Source Advanced Setup"
-			VALUE "FileVersion", "1.0.0.0"
+			VALUE "FileVersion", "@SE_LAUNCHER_VERSION@.0"
 			VALUE "InternalName", "PreLauncher"
 			VALUE "OriginalFilename", "PreLauncher.exe"
 			VALUE "ProductName", "SE Launcher"
-			VALUE "ProductVersion", "1.0.0.0"
+			VALUE "ProductVersion", "@SE_LAUNCHER_VERSION@.0"
 		END
 	END
 	BLOCK "VarFileInfo"

@@ -19,7 +19,10 @@
 #include <RmlUi/Core/Elements/ElementFormControl.h>
 
 #include "Platform.h"
+#include "Json.h"
+#include "LauncherNotes.h"
 #include "RenderInterface_D3D11.h"
+#include "Updater.h"
 
 #pragma comment(lib, "shell32.lib")
 
@@ -85,6 +88,13 @@ App::App(HWND window, Rml::ElementDocument* document, RenderInterface_D3D11* ren
 	data_dir_ = JoinPath(ExeDirectory(), "SELauncher");
 	config_path_ = JoinPath(data_dir_, "launcher_config.json");
 	database_path_ = JoinPath(data_dir_, "updates.json");
+
+	// A launcher self-update is assembled in this staging folder, then copied
+	// over the live install by a script that runs after this process exits.
+	stage_dir_ = JoinPath(data_dir_, "update");
+	stage_state_path_ = JoinPath(stage_dir_, "state.json");
+	stage_marker_path_ = JoinPath(stage_dir_, ".swap_ok");
+
 	video_staging_.assign(static_cast<std::size_t>(890) * 500 * 4, 0);
 }
 
@@ -99,6 +109,10 @@ void App::Start()
 
 	config_ = Config::Load(config_path_);
 	config_.Save(config_path_); // materialise defaults on first run
+
+	// A finished launcher self-update leaves a marker naming the version now on
+	// disk; adopt it before the boot check so it does not update us twice.
+	ReconcileLauncherSwap(stage_marker_path_);
 
 	ui_lang_ = config_.language;
 
@@ -146,10 +160,8 @@ void App::Update(double delta_seconds)
 	// caret rebuild RmlUi DOM below, which costs far more than this.
 	TickVideo(delta_seconds);
 
-	if (phase_ == Phase::CheckingLauncher || phase_ == Phase::CheckingGame)
+	if (phase_ == Phase::CheckingLauncher || phase_ == Phase::CheckingGame || phase_ == Phase::Downloading)
 		TickCheck(delta_seconds);
-	else if (phase_ == Phase::Downloading)
-		TickDownload(delta_seconds);
 	else if (phase_ == Phase::Launching)
 		TickLaunch(delta_seconds);
 
@@ -428,13 +440,13 @@ void App::OnClick(const std::string& id)
 			}
 			selected_ = index;
 
-			// Opening a date's notes clears its "NEW" badge for good.
+			// Opening a date's notes clears its "NEW" badge for good. Every
+			// entry in the group counts, installed or not: updates land
+			// automatically, so "unread" is the only thing left to track.
 			bool changed = false;
 			for (const std::size_t entry_index : groups_[index].entries)
 			{
 				const UpdateEntry& entry = database_.Entries()[entry_index];
-				if (!IsAvailable(entry))
-					continue;
 				const std::string key = SeenKey(entry);
 				if (std::find(config_.seen_updates.begin(), config_.seen_updates.end(), key) == config_.seen_updates.end())
 				{
@@ -871,8 +883,10 @@ void App::RefreshAvailability()
 {
 	const UpdateEntry* launcher = database_.Latest(true);
 	const UpdateEntry* game = database_.Latest(false);
+	// Only an entry that actually carries a manifest can be installed; a newer
+	// entry without one is advertised but skipped by the updater.
 	launcher_update_available_ = launcher && CompareVersions(launcher->version, config_.launcher_version) > 0;
-	game_update_available_ = game && CompareVersions(game->version, config_.game_version) > 0;
+	game_update_available_ = game && !game->manifest.empty() && CompareVersions(game->version, config_.game_version) > 0;
 }
 
 const std::string& App::InstalledVersion(const UpdateEntry& entry) const
@@ -885,6 +899,22 @@ bool App::IsAvailable(const UpdateEntry& entry) const
 	return CompareVersions(entry.version, InstalledVersion(entry)) > 0;
 }
 
+std::vector<std::string> App::NotesFor(const UpdateEntry& entry) const
+{
+	// What was typed at publish time is what the release should say, so the
+	// catalogue's text wins whenever it is present. The notes compiled into
+	// this build are the safety net for versions the catalogue carries no
+	// text for - without that fallback a release could ship with no words at
+	// all, and the compiled copy is guaranteed to exist offline.
+	if (!entry.changes.empty())
+		return entry.changes;
+
+	if (!entry.launcher)
+		return entry.changes;
+
+	return LauncherNotesFor(entry.version);
+}
+
 std::string App::SeenKey(const UpdateEntry& entry) const
 {
 	return (entry.launcher ? "L:" : "G:") + entry.version;
@@ -892,8 +922,10 @@ std::string App::SeenKey(const UpdateEntry& entry) const
 
 bool App::HasNew(const UpdateEntry& entry) const
 {
-	if (!IsAvailable(entry))
-		return false;
+	// "NEW" means the release has not been opened yet, not that it is still
+	// pending. Updates install themselves at launch, so by the time the tab is
+	// read everything is already on disk; gating on IsAvailable() made every
+	// badge vanish before it could ever be seen.
 	const std::string key = SeenKey(entry);
 	return std::find(config_.seen_updates.begin(), config_.seen_updates.end(), key) == config_.seen_updates.end();
 }
@@ -919,7 +951,6 @@ void App::BeginCheck()
 {
 	phase_ = Phase::CheckingLauncher;
 	phase_timer_ = 0.0;
-	queue_.clear();
 
 	SetPlayEnabled(false);
 	SetBusy(true);
@@ -933,153 +964,328 @@ void App::BeginCheck()
 	HideProgress();
 	SetStatus(StatusKind::CheckLauncher);
 	ShowPhase(T().status_check_launcher, "");
+
+	catalogue_consumed_ = false;
+	speed_last_bytes_ = 0;
+	speed_bps_ = 0.0;
+	speed_timer_ = 0.0;
+
+	if (config_.update_base_url.empty())
+	{
+		// No update server configured: the bundled catalogue is all we have.
+		updater_active_ = false;
+		return;
+	}
+
+	// Launcher first: if the launcher itself needs updating, that happens before
+	// the game pass, so the freshly updated launcher is the one that goes on to
+	// install the game files.
+	StartLauncherPass();
 }
 
 void App::TickCheck(double delta_seconds)
 {
-	phase_timer_ += delta_seconds;
-
-	if (phase_ == Phase::CheckingLauncher)
+	// No server configured (or a check that already wrapped up): a short
+	// cosmetic pass so the boot sequence still reads naturally, then done.
+	if (!updater_active_)
 	{
-		if (phase_timer_ < 0.9)
+		phase_timer_ += delta_seconds;
+		if (phase_ == Phase::CheckingLauncher)
+		{
+			if (phase_timer_ < 0.6)
+				return;
+			phase_ = Phase::CheckingGame;
+			phase_timer_ = 0.0;
+			SetStatus(StatusKind::CheckGame);
+			ShowPhase(T().status_check_game, "");
 			return;
-		phase_ = Phase::CheckingGame;
-		phase_timer_ = 0.0;
-		SetStatus(StatusKind::CheckGame);
-		ShowPhase(T().status_check_game, "");
+		}
+		if (phase_timer_ < 0.6)
+			return;
+		FinishBoot();
 		return;
 	}
 
-	// CheckingGame
-	if (phase_timer_ < 1.0)
+	const UpdateProgress progress = updater_.Snapshot();
+
+	// Show the served catalogue as soon as it arrives; any transfer keeps
+	// running in the background while the Updates tab is already populated.
+	if (progress.catalogue_ready && !catalogue_consumed_)
+	{
+		catalogue_consumed_ = true;
+		ApplyRemoteCatalogue(progress.catalogue_json);
+	}
+
+	switch (progress.stage)
+	{
+	case UpdateStage::Idle:
+		break;
+	case UpdateStage::Fetching:
+		SetPhase(Phase::CheckingLauncher, StatusKind::CheckLauncher, T().status_check_launcher);
+		break;
+	case UpdateStage::Analyzing:
+		if (boot_pass_ == BootPass::Launcher)
+			SetPhase(Phase::CheckingLauncher, StatusKind::CheckLauncher, T().status_check_launcher);
+		else
+			SetPhase(Phase::CheckingGame, StatusKind::CheckGame, T().status_check_game);
+		break;
+	case UpdateStage::Downloading:
+	case UpdateStage::Finalizing:
+		if (phase_ != Phase::Downloading)
+			BeginRemoteDownload(progress);
+		else
+			TickRemoteDownload(progress, delta_seconds);
+		break;
+	case UpdateStage::Complete:
+		updater_active_ = false;
+		if (boot_pass_ == BootPass::Launcher)
+			FinishLauncherPass(progress);
+		else
+			FinishRemoteDownload(progress);
+		break;
+	case UpdateStage::Failed:
+		updater_active_ = false;
+		if (boot_pass_ == BootPass::Launcher)
+		{
+			// A launcher check that cannot complete must never block the game.
+			StartGamePass();
+			break;
+		}
+		FinishBoot();
+		// A transfer that failed after the catalogue loaded is worth flagging;
+		// an unreachable server simply leaves the bundled list in place.
+		if (!progress.offline)
+			SetStatus(StatusKind::UpdatesFailed, std::string(), "warn");
+		break;
+	case UpdateStage::Cancelled:
+		updater_active_ = false;
+		if (boot_pass_ == BootPass::Launcher)
+			StartGamePass();
+		else
+			FinishBoot();
+		break;
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Real download (driven by the background Updater)
+// ---------------------------------------------------------------------------
+void App::SetPhase(Phase phase, StatusKind status, const std::string& phase_line)
+{
+	if (phase_ == phase)
+		return;
+	phase_ = phase;
+	phase_timer_ = 0.0;
+	SetStatus(status);
+	ShowPhase(phase_line, "");
+}
+
+void App::ApplyRemoteCatalogue(const std::string& json)
+{
+	if (!database_.LoadFromJson(json))
 		return;
 
+	// Cache the served list so the Updates tab still works offline next time.
+	database_.Save(database_path_);
+	order_ = database_.OrderNewestFirst();
 	RefreshAvailability();
-	BuildDownloadQueue();
-
-	if (queue_.empty())
-		FinishBoot();
-	else
-		StartNextDownload();
+	RebuildGroups();
+	RefreshUpdates();
 }
 
-void App::BuildDownloadQueue()
+void App::BeginRemoteDownload(const UpdateProgress& progress)
 {
-	queue_.clear();
-	const std::size_t count = database_.Entries().size();
-
-	// Launcher is checked and installed before game files.
-	if (launcher_update_available_)
-	{
-		const std::size_t index = LatestIndex(true);
-		if (index < count)
-			queue_.push_back(index);
-	}
-	if (game_update_available_)
-	{
-		const std::size_t index = LatestIndex(false);
-		if (index < count)
-			queue_.push_back(index);
-	}
-}
-
-void App::StartNextDownload()
-{
-	if (queue_.empty())
-	{
-		FinishBoot();
-		return;
-	}
-
-	const std::size_t index = queue_.front();
-	queue_.erase(queue_.begin());
-	BeginDownload(index);
-}
-
-// ---------------------------------------------------------------------------
-// Emulated download
-// ---------------------------------------------------------------------------
-void App::BeginDownload(std::size_t entry_index)
-{
-	if (entry_index >= database_.Entries().size() || !IsAvailable(database_.Entries()[entry_index]))
-	{
-		StartNextDownload();
-		return;
-	}
-
-	const UpdateEntry& entry = database_.Entries()[entry_index];
-	download_entry_ = entry_index;
 	phase_ = Phase::Downloading;
 	phase_timer_ = 0.0;
-
-	// Emulated transfer: a realistic ~1.5 MB/s for a large package, capped at
-	// half a minute so the download stage is always visible.
-	const double total_mb = static_cast<double>(entry.size_kb) / 1024.0;
-	download_duration_ = (std::min)(30.0, (std::max)(4.0, total_mb / 1.5));
+	speed_last_bytes_ = progress.bytes_done;
+	speed_bps_ = 0.0;
+	speed_timer_ = 0.0;
 
 	SetBusy(true);
 	SetDownloadHud(true);
 	SetProgress(0.0);
-	RefreshDownloadHud(0, total_mb / (std::max)(0.001, download_duration_));
-	SetStatus(StatusKind::Downloading, entry.title);
-	ShowPhase(entry.launcher ? T().phase_updating_launcher : T().phase_updating_game,
-		" (" + FormatSize(entry.size_kb) + ")");
+	const bool launcher_pass = boot_pass_ == BootPass::Launcher;
+	SetStatus(StatusKind::Downloading, progress.version.empty() ? T().detail_game : progress.version);
+	ShowPhase(launcher_pass ? T().phase_updating_launcher : T().phase_updating_game,
+		" (" + FormatBytes(progress.bytes_done) + " / " + FormatBytes(progress.bytes_total) + ")");
 }
 
-void App::TickDownload(double delta_seconds)
+void App::TickRemoteDownload(const UpdateProgress& progress, double delta_seconds)
 {
-	phase_timer_ += delta_seconds;
-	const double progress = download_duration_ > 0.0 ? (std::min)(1.0, phase_timer_ / download_duration_) : 1.0;
-	const int percent = static_cast<int>(progress * 100.0 + 0.5);
+	const double fraction = progress.bytes_total > 0
+		? (std::min)(1.0, static_cast<double>(progress.bytes_done) / static_cast<double>(progress.bytes_total))
+		: 0.0;
+	SetProgress(fraction);
 
-	const UpdateEntry& entry = database_.Entries()[download_entry_];
-	const double total_mb = static_cast<double>(entry.size_kb) / 1024.0;
-	const double done_mb = progress * total_mb;
-	const double speed_mb = phase_timer_ > 0.25
-		? done_mb / phase_timer_
-		: (download_duration_ > 0.0 ? total_mb / download_duration_ : 0.0);
+	// Speed, smoothed over a short window so the read-out is not jittery.
+	speed_timer_ += delta_seconds;
+	if (speed_timer_ >= 0.5)
+	{
+		const double instant = static_cast<double>(progress.bytes_done - speed_last_bytes_) / speed_timer_;
+		speed_bps_ = speed_bps_ > 0.0 ? (speed_bps_ * 0.4 + instant * 0.6) : instant;
+		speed_last_bytes_ = progress.bytes_done;
+		speed_timer_ = 0.0;
+	}
 
-	SetProgress(progress);
-	RefreshDownloadHud(percent, speed_mb);
+	const int percent = static_cast<int>(fraction * 100.0 + 0.5);
+	RefreshDownloadHud(percent, speed_bps_ / (1024.0 * 1024.0));
 
-	if (progress >= 1.0)
-		FinishDownload();
+	// The animated phase line doubles as the byte read-out during a transfer.
+	phase_anim_suffix_ = " (" + FormatBytes(progress.bytes_done) + " / " + FormatBytes(progress.bytes_total) + ")";
+	RefreshPhaseText();
 }
 
-void App::FinishDownload()
+void App::FinishRemoteDownload(const UpdateProgress& progress)
 {
-	const UpdateEntry& entry = database_.Entries()[download_entry_];
+	// A run only "counts" when every file transferred. If a few were skipped
+	// (flaky host, or a file absent on the server) the old version is kept so
+	// the next launch targets the same version again and retries just those
+	// files; the completed ones are trusted via the state cache and skipped.
+	const bool complete = progress.files_failed == 0;
 
-	// Emulated payload: a small marker file inside the launcher folder. The
-	// real game files are never modified.
-	const std::string payload_dir = JoinPath(data_dir_, "downloads");
-	EnsureDirectory(payload_dir);
-	WriteTextFile(JoinPath(payload_dir, "payload-" + entry.version + ".txt"),
-		"Emulated payload for " + entry.title + " (" + std::to_string(entry.size_kb) + " KB).\n"
-		"This marker stands in for the downloaded package; no game files are touched.\n");
+	if (!progress.version.empty() && complete)
+	{
+		config_.game_version = progress.version;
+		config_.Save(config_path_);
+	}
 
-	if (entry.launcher)
-		config_.launcher_version = entry.version;
-	else
-		config_.game_version = entry.version;
-	config_.Save(config_path_);
+	FinishBoot();
 
+	if (!progress.version.empty() && !complete)
+	{
+		SetStatus(StatusKind::Custom,
+			"Update incomplete - " + std::to_string(progress.files_failed) +
+				" file(s) will retry on next launch",
+			"warn");
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Launcher self-update
+// ---------------------------------------------------------------------------
+void App::StartLauncherPass()
+{
+	boot_pass_ = BootPass::Launcher;
+	updater_active_ = true;
+	EnsureDirectory(stage_dir_);
+	updater_.Start(config_.update_base_url, stage_dir_, stage_state_path_,
+		config_.launcher_version, UpdateKind::Launcher);
+}
+
+void App::StartGamePass()
+{
+	boot_pass_ = BootPass::Game;
+	catalogue_consumed_ = false; // the second pass fetches the catalogue again
+	updater_active_ = true;
+	updater_.Start(config_.update_base_url, config_.game_dir,
+		JoinPath(data_dir_, "update_state.json"), config_.game_version, UpdateKind::Game);
+}
+
+void App::FinishLauncherPass(const UpdateProgress& progress)
+{
+	const bool newer = !progress.version.empty() &&
+		CompareVersions(progress.version, config_.launcher_version) > 0;
+
+	if (newer && progress.files_failed == 0)
+	{
+		// Everything is staged and verified: hand the swap to a script and quit
+		// so the locked SELauncher.exe and FFmpeg DLLs can be replaced.
+		ApplyLauncherUpdate(progress.version);
+		return;
+	}
+
+	StartGamePass();
+}
+
+void App::ApplyLauncherUpdate(const std::string& version)
+{
+	const std::string install_dir = ExeDirectory();
+	const std::string script = JoinPath(stage_dir_, "apply_update.bat");
+
+	// The running SELauncher.exe - and any FFmpeg DLL the video backdrop has
+	// loaded - cannot be replaced while this process lives. So the staged bundle
+	// is handed to a tiny script that waits for our pid to disappear, copies the
+	// files over the install, drops a marker naming the new version and starts
+	// the launcher again. The next run adopts that version (ReconcileLauncherSwap).
+	std::string bat;
+	bat += "@echo off\r\n";
+	bat += "setlocal\r\n";
+	bat += "set \"PID=%~1\"\r\n";
+	bat += "set \"VER=%~2\"\r\n";
+	bat += "set /a tries=0\r\n";
+	bat += ":wait\r\n";
+	bat += "tasklist /FI \"PID eq %PID%\" 2>nul | find \"%PID%\" >nul\r\n";
+	bat += "if errorlevel 1 goto apply\r\n";
+	bat += "set /a tries+=1\r\n";
+	bat += "if %tries% GEQ 300 goto apply\r\n";
+	bat += "ping -n 2 127.0.0.1 >nul\r\n";
+	bat += "goto wait\r\n";
+	bat += ":apply\r\n";
+	bat += "if not exist \"" + stage_dir_ + "\\SELauncher\\\" goto exe\r\n";
+	bat += "robocopy \"" + stage_dir_ + "\\SELauncher\" \"" + install_dir +
+		"\\SELauncher\" /E /R:3 /W:1 /NFL /NDL /NJH /NJS >nul\r\n";
+	bat += "if errorlevel 8 goto end\r\n";
+	bat += ":exe\r\n";
+	bat += "if not exist \"" + stage_dir_ + "\\SELauncher.exe\" goto ok\r\n";
+	bat += "copy /Y \"" + stage_dir_ + "\\SELauncher.exe\" \"" + install_dir + "\\SELauncher.exe\" >nul\r\n";
+	bat += "if errorlevel 1 goto end\r\n";
+	bat += ":ok\r\n";
+	bat += ">\"" + stage_dir_ + "\\.swap_ok\" echo %VER%\r\n";
+	bat += "start \"\" \"" + install_dir + "\\SELauncher.exe\"\r\n";
+	bat += ":end\r\n";
+
+	if (!WriteTextFile(script, bat))
+	{
+		StartGamePass();
+		return;
+	}
+
+	const std::wstring command = L"cmd.exe /c \"" + ToWide(script) + L"\" " +
+		std::to_wstring(GetCurrentProcessId()) + L" " + ToWide(version);
+	const std::wstring work_dir = ToWide(stage_dir_);
+
+	STARTUPINFOW startup = {};
+	startup.cb = sizeof(startup);
+	startup.dwFlags = STARTF_USESHOWWINDOW;
+	startup.wShowWindow = SW_HIDE;
+	PROCESS_INFORMATION info = {};
+	if (!CreateProcessW(nullptr, const_cast<wchar_t*>(command.c_str()), nullptr, nullptr, FALSE,
+			CREATE_NO_WINDOW, nullptr, work_dir.c_str(), &startup, &info))
+	{
+		StartGamePass();
+		return;
+	}
+	CloseHandle(info.hProcess);
+	CloseHandle(info.hThread);
+
+	// Quit so the script can take the locks and finish the swap.
 	phase_ = Phase::Idle;
-	phase_timer_ = 0.0;
+	PostMessageW(window_, WM_CLOSE, 0, 0);
+}
 
-	RefreshAvailability();
-	RefreshHome();
-	RefreshVersionLabel();
-	RefreshUpdates();
+void App::ReconcileLauncherSwap(const std::string& marker_path)
+{
+	std::string text;
+	if (!ReadTextFile(marker_path, text))
+		return;
 
-	StartNextDownload();
+	// The marker is written by the swap script's "echo", so trim the line ending.
+	while (!text.empty() && (text.back() == '\r' || text.back() == '\n' || text.back() == ' '))
+		text.pop_back();
+
+	if (!text.empty() && CompareVersions(text, config_.launcher_version) > 0)
+	{
+		config_.launcher_version = text;
+		config_.Save(config_path_);
+	}
+
+	DeleteFileW(ToWide(marker_path).c_str());
 }
 
 void App::FinishBoot()
 {
 	phase_ = Phase::Idle;
 	phase_timer_ = 0.0;
-	queue_.clear();
 
 	RefreshAvailability();
 	RefreshHome();
@@ -1089,16 +1295,15 @@ void App::FinishBoot()
 	SetBusy(false);
 	SetDownloadHud(false);
 	HideProgress();
-
-	const bool pending = launcher_update_available_ || game_update_available_;
 	HidePhase(); // replaced by the final static status
-	SetPlayEnabled(!pending);
+
+	// A failed transfer never withholds Play: whatever files are present stay
+	// usable and the download is retried on the next launch.
+	SetPlayEnabled(true);
 	// Keep the one-time "background video unavailable" note visible: the boot
 	// check finishing must not overwrite it with the generic up-to-date line.
 	if (video_failure_reported_)
 		SetStatus(StatusKind::Custom, T().status_video_failed, "warn");
-	else if (pending)
-		SetStatus(StatusKind::UpdatesFailed, std::string(), "warn");
 	else
 		SetStatus(StatusKind::UpToDate, std::string(), "ok");
 }
@@ -1172,38 +1377,69 @@ void App::RefreshUpdateDetail()
 	std::string html;
 	html += "<div class=\"detail-date\">" + EscapeMarkup(group.date) + "</div>";
 
-	// Launcher changes first, then game files - matching the coloured sections.
+	// One block per release, not one per kind: a date can carry several
+	// launcher builds (or several game builds) when two updates land on the
+	// same day, and folding them into a single block stacked two version
+	// titles into one message. Launcher releases read first, then game files,
+	// matching the coloured sections.
 	for (int pass = 0; pass < 2; ++pass)
 	{
 		const bool want_launcher = (pass == 0);
-		bool any = false;
-		for (const std::size_t index : group.entries)
-			any = any || (database_.Entries()[index].launcher == want_launcher);
-		if (!any)
-			continue;
-
-		const char* kind_class = want_launcher ? "launcher" : "game";
-		const char* title = want_launcher ? T().detail_launcher : T().detail_game;
-
-		html += "<div class=\"detail-section ";
-		html += kind_class;
-		html += "\"><div class=\"detail-section-title ";
-		html += kind_class;
-		html += "\">" + EscapeMarkup(title) + ":</div><div class=\"detail-changes\">";
 
 		for (const std::size_t index : group.entries)
 		{
 			const UpdateEntry& entry = database_.Entries()[index];
 			if (entry.launcher != want_launcher)
 				continue;
-			for (const std::string& change : entry.changes)
+
+			const char* kind_class = want_launcher ? "launcher" : "game";
+			const char* title = want_launcher ? T().detail_launcher : T().detail_game;
+
+			const bool installed = !IsAvailable(entry);
+			const std::vector<std::string> changes = installed ? NotesFor(entry) : std::vector<std::string>();
+
+			html += "<div class=\"detail-section ";
+			html += kind_class;
+			html += "\">";
+
+			html += "<div class=\"detail-section-title ";
+			html += kind_class;
+			html += "\">" + EscapeMarkup(title);
+			if (!entry.version.empty())
+				html += " " + EscapeMarkup(entry.version);
+			// Never an action: an entry is either already on disk, or this
+			// launch is pulling it in by itself. When the server advertises a
+			// version without a payload there is nothing to say at all.
+			const char* state = installed
+				? T().detail_installed
+				: (!entry.manifest.empty() ? T().detail_installing : nullptr);
+			if (state)
+			{
+				html += " <span class=\"detail-state\">";
+				html += EscapeMarkup(state);
+				html += "</span>";
+			}
+			html += "</div>";
+
+			// An update describes itself only once it is on disk. Before that
+			// the entry is listed as available and the notes stay hidden.
+			if (changes.empty())
+			{
+				html += "</div>";
+				continue;
+			}
+
+			html += "<div class=\"detail-changes\">";
+			for (const std::string& change : changes)
 			{
 				html += "<div class=\"detail-change\"><span class=\"bullet\"></span><span class=\"detail-change-text\">";
 				html += EscapeMarkup(change);
 				html += "</span></div>";
 			}
+			html += "</div>";
+
+			html += "</div>";
 		}
-		html += "</div></div>";
 	}
 
 	detail->SetInnerRML(html);

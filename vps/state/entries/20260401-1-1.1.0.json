@@ -1,0 +1,13 @@
+    {
+      "version": "1.1.0",
+      "date": "01-04-2026",
+      "channel": "stable",
+      "title": "Game files 1.1.0",
+      "kind": "game",
+      "size_kb": 409600,
+      "manifest": "",
+      "changes": [
+        "Added an experimental renderer, opt-in through the command line.",
+        "Fixed voice chat cutting out when the map changes."
+      ]
+    }

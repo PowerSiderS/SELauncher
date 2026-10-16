@@ -85,6 +85,7 @@ struct UiStrings {
 	const char* detail_launcher; // section header, "Launcher"
 	const char* detail_game;     // section header, "Game"
 	const char* detail_available;
+	const char* detail_installing;
 	const char* detail_installed;
 	const char* detail_empty;
 	const char* badge_new;

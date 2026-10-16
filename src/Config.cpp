@@ -27,6 +27,19 @@ Config Config::Load(const std::string& path)
 	if (config.game_dir.empty())
 		config.game_dir = ExeDirectory();
 
+	// The launcher is installed beside the game - the installer copies it into
+	// the chosen folder - so hl2_launcher.exe sitting next to our own exe is
+	// proof of where the game actually is. A saved game_dir can still name
+	// somewhere else (a build output folder, or the old home before the
+	// launcher was moved) and then every launch ends in "hl2_launcher.exe was
+	// not found" even though the file is right there. Trust the folder that
+	// demonstrably holds the game over a path that holds nothing.
+	if (!FileExists(JoinPath(config.game_dir, "hl2_launcher.exe")) &&
+		FileExists(JoinPath(ExeDirectory(), "hl2_launcher.exe")))
+	{
+		config.game_dir = ExeDirectory();
+	}
+
 	config.width = root["width"].AsInt(config.width);
 	config.height = root["height"].AsInt(config.height);
 	config.dxlevel = root["dxlevel"].AsInt(config.dxlevel);
@@ -37,6 +50,7 @@ Config Config::Load(const std::string& path)
 	config.extra_args = root["extra_args"].AsString(config.extra_args);
 
 	config.channel = root["channel"].AsString(config.channel);
+	config.update_base_url = root["update_base_url"].AsString(config.update_base_url);
 	config.launcher_version = root["launcher_version"].AsString(config.launcher_version);
 	config.game_version = root["game_version"].AsString(config.game_version);
 
@@ -79,6 +93,7 @@ bool Config::Save(const std::string& path) const
 	root["custom_resolution"] = custom_resolution;
 	root["extra_args"] = extra_args;
 	root["channel"] = channel;
+	root["update_base_url"] = update_base_url;
 	root["launcher_version"] = launcher_version;
 	root["game_version"] = game_version;
 

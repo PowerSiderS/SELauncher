@@ -26,6 +26,13 @@
 *.aps
 
 # ---------------------------------------------------------------------------
+# Local test scratch: probe scripts, screenshots, generated rigs and the
+# standalone updater harness, all used while developing. Not part of the
+# product and not built by CI.
+# ---------------------------------------------------------------------------
+/_test/
+
+# ---------------------------------------------------------------------------
 # OS junk
 # ---------------------------------------------------------------------------
 Thumbs.db

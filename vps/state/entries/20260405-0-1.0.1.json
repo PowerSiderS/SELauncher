@@ -1,0 +1,14 @@
+    {
+      "version": "1.0.1",
+      "date": "05-04-2026",
+      "channel": "stable",
+      "title": "Launcher 1.0.1",
+      "kind": "launcher",
+      "size_kb": 26010,
+      "manifest": "",
+      "changes": [
+        "Added a resolution picker with presets and custom values.",
+        "Fixed argument quoting when the install folder contains spaces.",
+        "The launcher now remembers the last tab you were on."
+      ]
+    }

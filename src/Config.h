@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+#include "LauncherNotes.h"
+
 namespace se {
 
 struct Config {
@@ -29,14 +31,23 @@ struct Config {
 	// Launcher preferences.
 	std::string channel = "stable";
 
+	// Base URL of the update server (a folder served over HTTP). The launcher
+	// fetches updates.json, the per-version manifests and the game files from
+	// here. Empty disables remote checks and falls back to the bundled list.
+	std::string update_base_url = "http://185.158.151.89/PowerSiderS/";
+
 	// Background artwork: photo (banner.png) or a looping video. The video path
 	// is relative to this SELauncher folder unless absolute.
 	std::string background_mode = "photo"; // "photo" | "video"
 	std::string background_video = "ui/background.mp4";
 	bool background_sound = true;
 
-	// Installed versions, compared against the update catalogue.
-	std::string launcher_version = "1.0.0";
+	// Installed versions, compared against the update catalogue. The launcher
+	// version starts at the release this build is - SE_LAUNCHER_VERSION in
+	// CMakeLists.txt - so a freshly installed launcher does not turn round and
+	// download the very release it already contains. A self-update advances it
+	// from the swapper's marker.
+	std::string launcher_version = LauncherVersion();
 	std::string game_version = "1.0.0";
 
 	// Update versions whose notes the user has already opened, so the "NEW"

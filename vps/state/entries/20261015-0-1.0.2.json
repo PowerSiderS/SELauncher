@@ -1,0 +1,14 @@
+    {
+      "version": "1.0.2",
+      "date": "15-10-2026",
+      "channel": "stable",
+      "title": "Launcher 1.0.2",
+      "kind": "launcher",
+      "size_kb": 2496,
+      "manifest": "manifests/launcher-1.0.2.json",
+      "changes": [
+        "Test Sending Updates",
+        "Test Checking Updates",
+        "GameFiles will be tested later"
+      ]
+    }

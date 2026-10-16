@@ -103,6 +103,7 @@ UpdateEntry EntryFromJson(const Json& node)
 	entry.title = node["title"].AsString("");
 	entry.launcher = node["kind"].AsString("game") == "launcher";
 	entry.size_kb = node["size_kb"].AsInt(0);
+	entry.manifest = node["manifest"].AsString();
 
 	const Json& changes = node["changes"];
 	for (std::size_t i = 0; i < changes.Size(); ++i)
@@ -119,6 +120,7 @@ Json EntryToJson(const UpdateEntry& entry)
 	node["title"] = entry.title;
 	node["kind"] = entry.launcher ? "launcher" : "game";
 	node["size_kb"] = static_cast<int>(entry.size_kb);
+	node["manifest"] = entry.manifest;
 
 	Json changes = Json::MakeArray();
 	for (const std::string& line : entry.changes)
@@ -144,18 +146,28 @@ int CompareVersions(const std::string& a, const std::string& b)
 	return 0;
 }
 
-void UpdateDatabase::Load(const std::string& path)
+bool UpdateDatabase::LoadFromJson(const std::string& text)
 {
 	entries_.clear();
 
-	std::string text;
 	Json root;
-	if (ReadTextFile(path, text) && Json::Parse(text, root) && root.IsObject())
+	if (Json::Parse(text, root) && root.IsObject())
 	{
 		const Json& list = root["updates"];
 		for (std::size_t i = 0; i < list.Size(); ++i)
 			entries_.push_back(EntryFromJson(list[i]));
 	}
+
+	return !entries_.empty();
+}
+
+void UpdateDatabase::Load(const std::string& path)
+{
+	entries_.clear();
+
+	std::string text;
+	if (ReadTextFile(path, text))
+		LoadFromJson(text);
 
 	if (entries_.empty())
 	{
