@@ -13,30 +13,60 @@ Upload the bundle with SFTP (sftp://root@185.158.151.89) or FileZilla:
   SELauncher/vps/publish.sh   ->  /var/www/selauncher-publish/publish.sh
   SELauncher/vps/state/       ->  /var/www/selauncher-publish/state/
 
-That state/ folder is the release history tracked by this source snapshot. It
-now advertises launcher 1.0.0 with one release note. It retains the current
-game 1.2.0 manifest entry, with its old changelog notes removed, so game
-updates still work while the Updates tab has only the requested launcher
-message. Replacing the server's state does not change the live updates.json by
-itself. Clients already recording a launcher version above 1.0.0 will not
-auto-downgrade to this build.
+That state/ folder is the release history tracked by this source snapshot, and
+it holds exactly two entries - both dated 31-03-2026, so the tab shows a single
+date:
 
-When using FileZilla, upload state/ as a mirror or manually delete these stale
-launcher entries from the VPS after uploading, since a normal folder copy does
-not remove remote files:
+  state/entries/20260331-1-1.0.0.json    the initial release message, news only
+  state/entries/20260331-1-1.2.1.json    game 1.2.1, the installable payload
 
-  /var/www/selauncher-publish/state/entries/20260405-0-1.0.1.json
-  /var/www/selauncher-publish/state/entries/20261015-0-1.0.2.json
-  /var/www/selauncher-publish/state/entries/20260331-1-1.0.0.json
-  /var/www/selauncher-publish/state/entries/20260401-1-1.1.0.json
+The Updates tab lists one row per DATE, so those two entries are one row. Its
+detail shows the game payload first and the initial release message under it.
+Every test build that used to sit in that list is gone: the 1.0.2 "Test Sending
+Updates", the 1.0.5 launcher note, the game 1.2.x changelogs.
 
-Keep /var/www/selauncher-publish/state/entries/20261013-1-1.2.0.json and the
-public manifests/ directory. This removes old changelog messages while
-preserving the current game update manifest.
+The 1.0.0 entry is news only - its "manifest" is empty, so the updater ignores
+it and it only carries the message. The 1.2.1 entry carries
+manifests/1.2.1.json and has no notes of its own, and it is what keeps a fresh
+install working: the installer ships no game files, so a brand-new install
+pulls its cstrike/ (and the rest) from that entry on first launch.
 
-To apply this release history after uploading it, run `bash publish.sh rebuild`
-on the VPS. It asks before replacing the public catalogue. The existing game
-and launcher payloads and manifests must already be present in the served tree.
+Machines already out there are on 1.2.1, and the updater only looks at entries
+NEWER than what is installed, so nobody re-downloads anything. The launcher's
+own updates stop being offered until the next publish (everyone is on 1.0.5).
+
+state/versions/ is not shown to players. It records the highest version ever
+published per kind (game 1.2.1, launcher 1.0.5) so that the next suggested
+bump stays above what is already installed. Accepting those suggestions is
+safe; a version at or below 1.2.1 would never reach the clients already on it.
+
+Replacing the server's state does not change the live updates.json by itself,
+and a normal folder copy never removes remote files. So either upload state/
+as a MIRROR, or clear the leftover fragments by hand, and then rebuild:
+
+  # 1. upload SELauncher/vps/state/  ->  /var/www/selauncher-publish/state/
+  #    (FileZilla: overwrite, and delete files not present in the source)
+  #
+  # 2. if you did a plain copy instead, drop the fragments that stay behind:
+  cd /var/www/selauncher-publish/state/entries
+  find . -maxdepth 1 -type f -name '*.json' \
+      ! -name '20260331-1-1.0.0.json' ! -name '20260331-1-1.2.1.json' -delete
+  ls
+
+  # 3. apply it (it asks before touching the public catalogue)
+  cd /var/www/selauncher-publish
+  bash publish.sh versions          # expect game 1.2.1, launcher 1.0.5
+  bash publish.sh rebuild           # type yes
+
+Afterwards the live catalogue should hold exactly two entries, both dated
+31-03-2026:
+
+  curl -s http://185.158.151.89/PowerSiderS/updates.json
+
+Keep manifests/1.2.1.json in the served tree - it is the one that is
+referenced now. The other manifests (1.2.0, launcher-*) are unreferenced and
+can be pruned, but publish.sh recreates the ones it needs, so leaving them
+costs nothing. Do not delete the manifests/ directory.
 
 Then on the server:
 
@@ -67,7 +97,7 @@ THE LAYOUT
       incoming/                         upload changed GAME files here
       incoming-launcher/                upload changed LAUNCHER files here
       state/entries/                    one file per published release
-      state/versions/                   the version currently advertised
+      state/versions/                   highest version ever published, per kind
       release.txt                       the message you last wrote
       publish.sh
 
@@ -131,7 +161,7 @@ Instead of typing the message twice, run:
 
 OTHER COMMANDS
 --------------
-  bash publish.sh versions    the versions currently advertised
+  bash publish.sh versions    highest published version per kind (state/versions/)
   bash publish.sh rebuild    rebuild public updates.json from state/ (asks first)
   bash publish.sh discard     throw the staged upload away
   bash publish.sh import      rebuild state/ from updates.json (needs python3;

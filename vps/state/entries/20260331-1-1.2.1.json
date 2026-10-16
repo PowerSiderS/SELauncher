@@ -1,0 +1,10 @@
+    {
+      "version": "1.2.1",
+      "date": "31-03-2026",
+      "channel": "stable",
+      "title": "Game files 1.2.1",
+      "kind": "game",
+      "size_kb": 5069935,
+      "manifest": "manifests/1.2.1.json",
+      "changes": []
+    }
