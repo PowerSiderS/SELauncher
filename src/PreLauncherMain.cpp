@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "Platform.h"
+#include "Assets.h"
 #include "PreLauncher.h"
 #include "RmlUi_Platform_Win32.h"
 #include "RenderInterface_D3D11.h"
@@ -31,15 +32,21 @@ SystemInterface_Win32 g_system_interface;
 RenderInterface_D3D11 g_render_interface;
 
 std::vector<std::vector<Rml::byte>> g_font_face_data; // valid until Rml::Shutdown
+se::EmbeddedAssetFileInterface g_asset_file_interface;
 
-// Same faces the launcher uses, loaded from the SELauncher/ payload beside us.
+// Same bundled faces the launcher uses, read from this installer's resources.
 void LoadFontFile(const std::string& path, const char* family, int weight, bool fallback_face = false)
 {
-	std::string data;
-	if (!se::ReadTextFile(path, data))
+	std::vector<unsigned char> data;
+	if (!se::ReadAsset(path, data))
 	{
-		OutputDebugStringA(("Missing font file: " + path + "\n").c_str());
-		return;
+		std::string disk_data;
+		if (!se::ReadTextFile(path, disk_data))
+		{
+			OutputDebugStringA(("Missing font file: " + path + "\n").c_str());
+			return;
+		}
+		data.assign(disk_data.begin(), disk_data.end());
 	}
 
 	g_font_face_data.emplace_back(data.begin(), data.end());
@@ -57,6 +64,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 {
 	// COM is needed by the folder picker and the WIC image decoder.
 	CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+	se::SetAssetModule(GetModuleHandleW(nullptr));
 
 	// Per-monitor DPI awareness (fall back on older Windows).
 	{
@@ -73,6 +81,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 
 	Rml::SetSystemInterface(&g_system_interface);
 	Rml::SetRenderInterface(&g_render_interface);
+	Rml::SetFileInterface(&g_asset_file_interface);
 
 	if (!Rml::Initialise())
 	{
@@ -81,7 +90,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 		return 1;
 	}
 
-	const std::string font_dir = se::ExeDirectory() + "/SELauncher/ui/fonts";
+	const std::string font_dir = "ui/fonts";
 
 	LoadFontFile(font_dir + "/Rajdhani-Light.ttf", "Rajdhani", 300);
 	LoadFontFile(font_dir + "/Rajdhani-Regular.ttf", "Rajdhani", 400);

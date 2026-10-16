@@ -18,8 +18,8 @@ if(MSVC)
 endif()
 
 # ---------------------------------------------------------------------------
-# Where the game lives. The launcher is installed beside hl2_launcher.exe and
-# keeps its own resources in a SELauncher/ folder next to it.
+# Where the game lives. The launcher installs beside hl2_launcher.exe and keeps
+# its non-UI runtime files in a SELauncher/ folder next to it.
 # ---------------------------------------------------------------------------
 set(SE_GAME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../Source Advanced V1 - @PowerSiderS (PC)"
 	CACHE PATH "Source Advanced game folder (contains hl2_launcher.exe)")
@@ -50,10 +50,12 @@ add_subdirectory("${RMLUI_DIR}" RmlUi)
 # and downloads that release all over again. Bump this one line when cutting a
 # release; the notes text and the exe's file properties do not set it.
 # ---------------------------------------------------------------------------
-set(SE_LAUNCHER_VERSION "1.0.5" CACHE STRING
+set(SE_LAUNCHER_VERSION "1.0.0" CACHE STRING
 	"Launcher release version that this build reports as its own")
+set(SE_UPDATE_BASE_URL "http://185.158.151.89/PowerSiderS/" CACHE STRING
+	"Public base URL used by the launcher to fetch updates")
 
-# The same value in the 1,0,5,0 form a VERSIONINFO resource wants.
+# The same value in the comma-separated form a VERSIONINFO resource wants.
 string(REPLACE "." "," SE_LAUNCHER_VERSION_RC "${SE_LAUNCHER_VERSION}")
 set(SE_LAUNCHER_VERSION_RC "${SE_LAUNCHER_VERSION_RC},0")
 
@@ -71,6 +73,29 @@ configure_file(
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/prelauncher.rc.in"
 	"${CMAKE_CURRENT_BINARY_DIR}/prelauncher.rc"
 	@ONLY)
+
+# Compile the UI into resources so release builds do not ship editable RML,
+# CSS, fonts, images, and video beside the launcher. The same resource script
+# is linked into a small DLL for the installed launcher and into PreLauncher
+# for its own first-run UI.
+file(GLOB_RECURSE SEL_UI_ASSETS CONFIGURE_DEPENDS
+	LIST_DIRECTORIES false
+	"${CMAKE_CURRENT_SOURCE_DIR}/resources/ui/*")
+set(SE_UI_RESOURCE_RC "${CMAKE_CURRENT_BINARY_DIR}/ui_resources.rc")
+file(WRITE "${SE_UI_RESOURCE_RC}" "#include <windows.h>\n")
+foreach(asset IN LISTS SEL_UI_ASSETS)
+	file(RELATIVE_PATH asset_name "${CMAKE_CURRENT_SOURCE_DIR}/resources" "${asset}")
+	string(REPLACE "\\" "/" asset_name "${asset_name}")
+	file(TO_NATIVE_PATH "${asset}" asset_native)
+	string(REPLACE "\\" "\\\\" asset_rc_path "${asset_native}")
+	file(APPEND "${SE_UI_RESOURCE_RC}" "\"${asset_name}\" RCDATA \"${asset_rc_path}\"\n")
+endforeach()
+
+add_library(SELauncherAssets SHARED src/AssetsDllMain.cpp "${SE_UI_RESOURCE_RC}")
+set_target_properties(SELauncherAssets PROPERTIES
+	OUTPUT_NAME "SELauncherAssets"
+	PREFIX ""
+	RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/SELauncher")
 
 # ---------------------------------------------------------------------------
 # The launcher's own release notes are compiled into the executable. Because
@@ -96,6 +121,7 @@ configure_file(
 # The launcher executable
 # ---------------------------------------------------------------------------
 add_executable(SELauncher WIN32
+	src/Assets.cpp
 	src/main.cpp
 	src/App.cpp
 	src/Config.cpp
@@ -139,6 +165,8 @@ if(EXISTS "${FFMPEG_DIR}/include")
 endif()
 
 target_compile_features(SELauncher PRIVATE cxx_std_17)
+target_compile_definitions(SELauncher PRIVATE
+	"SE_UPDATE_BASE_URL=\"${SE_UPDATE_BASE_URL}\"")
 
 # Source and execution character set are UTF-8, matching RmlUi's string model.
 if(MSVC)
@@ -149,22 +177,22 @@ target_link_libraries(SELauncher PRIVATE
 	RmlCore
 	d3d11 dxgi d3dcompiler dwmapi
 	windowscodecs ole32 shell32 uuid
-	winhttp bcrypt
+	winhttp bcrypt winmm
 )
 
+add_dependencies(SELauncher SELauncherAssets)
+
 # ---------------------------------------------------------------------------
-# Deployment: keep the executable + a SELauncher/ resource folder together so
-# the exact same layout works in the build tree and in the game folder.
+# Development output keeps the executable plus a SELauncher/ runtime folder.
+# The distributable installer embeds this complete layout in PreLauncher.exe.
 # ---------------------------------------------------------------------------
 add_custom_command(TARGET SELauncher POST_BUILD
-	COMMAND "${CMAKE_COMMAND}" -E copy_directory
-		"${CMAKE_CURRENT_SOURCE_DIR}/resources/ui"
-		"$<TARGET_FILE_DIR:SELauncher>/SELauncher/ui"
-	COMMENT "Copying launcher UI resources"
+	COMMAND "${CMAKE_COMMAND}" -E make_directory
+		"$<TARGET_FILE_DIR:SELauncher>/SELauncher"
+	COMMENT "Preparing launcher runtime directory"
 )
 
-# Copy the FFmpeg shared DLLs (decoders only) + license next to the exe so the
-# SELauncher/ layout is identical in the build tree and the game folder.
+# Copy the FFmpeg shared DLLs (decoders only) + license into the runtime folder.
 if(EXISTS "${FFMPEG_DIR}/bin")
 	file(GLOB FFMPEG_DLLS
 		"${FFMPEG_DIR}/bin/avcodec-*.dll"
@@ -190,10 +218,12 @@ if(EXISTS "${SE_GAME_DIR}/hl2_launcher.exe")
 		COMMAND "${CMAKE_COMMAND}" -E copy
 			"$<TARGET_FILE:SELauncher>"
 			"${SE_GAME_DIR}/SELauncher.exe"
-		COMMAND "${CMAKE_COMMAND}" -E copy_directory
-			"${CMAKE_CURRENT_SOURCE_DIR}/resources/ui"
-			"${SE_GAME_DIR}/SELauncher/ui"
 		COMMENT "Installing SE Launcher into the game folder"
+	)
+	add_custom_command(TARGET SELauncherAssets POST_BUILD
+		COMMAND "${CMAKE_COMMAND}" -E make_directory "${SE_GAME_DIR}/SELauncher"
+		COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:SELauncherAssets>" "${SE_GAME_DIR}/SELauncher/SELauncherAssets.dll"
+		COMMENT "Installing embedded launcher assets into the game folder"
 	)
 	if(EXISTS "${FFMPEG_DIR}/bin")
 		add_custom_command(TARGET SELauncher POST_BUILD
@@ -221,6 +251,7 @@ endif()
 #     SELauncher/
 # ---------------------------------------------------------------------------
 add_executable(PreLauncher WIN32
+	src/Assets.cpp
 	src/PreLauncherMain.cpp
 	src/PreLauncher.cpp
 	src/PreLauncher.h
@@ -238,6 +269,7 @@ add_executable(PreLauncher WIN32
 	src/RenderInterface_D3D11.h
 	src/VideoPlayer.h
 	"${CMAKE_CURRENT_BINARY_DIR}/prelauncher.rc"
+	"${SE_UI_RESOURCE_RC}"
 	"${RMLUI_DIR}/Backends/RmlUi_Platform_Win32.cpp"
 )
 
@@ -257,7 +289,32 @@ target_link_libraries(PreLauncher PRIVATE
 	RmlCore
 	d3d11 dxgi d3dcompiler dwmapi
 	windowscodecs ole32 shell32 uuid
+	setupapi
 )
 
-# The installer ships beside the launcher it installs.
-add_dependencies(PreLauncher SELauncher)
+# Build a compressed package containing the launcher, embedded UI DLL, and
+# FFmpeg runtime; compile that package as RCDATA into the installer executable.
+set(SE_INSTALLER_PAYLOAD_DIR "${CMAKE_CURRENT_BINARY_DIR}/installer-payload")
+set(SE_INSTALLER_PAYLOAD_CAB "${SE_INSTALLER_PAYLOAD_DIR}/SELauncherPayload.cab")
+set(SE_INSTALLER_PAYLOAD_INDEX "${SE_INSTALLER_PAYLOAD_DIR}/payload.index")
+set(SE_INSTALLER_PAYLOAD_RC "${SE_INSTALLER_PAYLOAD_DIR}/payload.rc")
+add_custom_command(
+	OUTPUT "${SE_INSTALLER_PAYLOAD_CAB}" "${SE_INSTALLER_PAYLOAD_INDEX}" "${SE_INSTALLER_PAYLOAD_RC}"
+	COMMAND powershell -NoProfile -ExecutionPolicy Bypass
+		-File "${CMAKE_CURRENT_SOURCE_DIR}/scripts/build-installer-payload.ps1"
+		-Launcher "$<TARGET_FILE:SELauncher>"
+		-Assets "$<TARGET_FILE:SELauncherAssets>"
+		-FfmpegDirectory "${FFMPEG_DIR}/bin"
+		-FfmpegLicense "${FFMPEG_DIR}/LICENSE.txt"
+		-OutputDirectory "${SE_INSTALLER_PAYLOAD_DIR}"
+		-ResourceScript "${SE_INSTALLER_PAYLOAD_RC}"
+	DEPENDS SELauncher SELauncherAssets
+		"${CMAKE_CURRENT_SOURCE_DIR}/scripts/build-installer-payload.ps1"
+	COMMENT "Compressing the single-file installer payload"
+	VERBATIM
+)
+add_custom_target(SEInstallerPayload DEPENDS
+	"${SE_INSTALLER_PAYLOAD_CAB}" "${SE_INSTALLER_PAYLOAD_INDEX}" "${SE_INSTALLER_PAYLOAD_RC}")
+set_source_files_properties("${SE_INSTALLER_PAYLOAD_RC}" PROPERTIES GENERATED TRUE)
+target_sources(PreLauncher PRIVATE "${SE_INSTALLER_PAYLOAD_RC}")
+add_dependencies(PreLauncher SEInstallerPayload)

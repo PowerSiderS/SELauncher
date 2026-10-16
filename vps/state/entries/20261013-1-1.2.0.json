@@ -6,15 +6,5 @@
       "kind": "game",
       "size_kb": 5069790,
       "manifest": "manifests/1.2.0.json",
-      "changes": [
-        "Added a new audio output system based on XAudio2.",
-        "Added bicubic filtering for lightmaps via the new console variable.",
-        "Reworked the server browser backend and its favourites handling.",
-        "Improved prediction of repulsion from movable physics props.",
-        "Improved lighting for objects attached to players in dark areas.",
-        "Improved loading of inventory skin textures, reducing the FPS impact.",
-        "Improved performance on high-load servers with a large player count.",
-        "Improved translucent world object rendering, roughly 50% faster on one overloaded map.",
-        "Improved ragdoll removal with an adjustable smooth-hide delay."
-      ]
+      "changes": []
     }

@@ -8,10 +8,14 @@
 #include "PreLauncher.h"
 
 #include <windows.h>
+#include <setupapi.h>
 #include <shellapi.h> // ShellExecuteW
 
-#include <chrono>
+#include <algorithm>
+#include <cctype>
 #include <cstdio>
+#include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -25,6 +29,7 @@
 #include <RmlUi/Core/Types.h>
 
 #include "Config.h"
+#include "Assets.h"
 #include "Localization.h"
 #include "Platform.h"
 #include "RenderInterface_D3D11.h"
@@ -41,10 +46,7 @@ constexpr int kSetupHeight = 340;
 constexpr int kTopBarHeight = 40;
 constexpr int kCloseButtonWidth = 40;
 
-// Friendly lower bound for the installed game, used by the free-space check.
-constexpr long long kRequiredSpaceBytes = 2LL * 1024 * 1024 * 1024; // 2 GB
-
-// Names used for the payload that ships next to the installer.
+// Names in the installed launcher layout.
 constexpr const char* kPayloadExeName = "SELauncher.exe";
 constexpr const char* kPayloadAssetsDir = "SELauncher";
 constexpr const char* kConfigFileName = "launcher_config.json";
@@ -53,6 +55,7 @@ constexpr const char* kShortcutName = "Source Advanced";
 HWND g_window = nullptr;
 Rml::Context* g_context = nullptr;
 Rml::ElementDocument* g_document = nullptr;
+RenderInterface_D3D11* g_render_interface = nullptr;
 bool g_running = false;
 
 // One file to copy from the payload folder into the chosen target folder.
@@ -72,12 +75,15 @@ struct InstallState
 	// Copy progress.
 	bool installing = false;
 	std::vector<InstallFile> files;
-	std::size_t next_file = 0;
 	long long total_bytes = 0;
 	long long done_bytes = 0;
+	std::map<std::string, long long> file_sizes;
+	bool extraction_started = false;
 };
 
 InstallState g_state;
+
+void UpdateProgressUI();
 
 // Use the Windows UI language so the very first window already speaks the
 // user's language (the main launcher then takes over from the saved config).
@@ -129,111 +135,228 @@ std::string ParentDirectory(const std::string& path)
 	return slash == std::string::npos ? std::string() : path.substr(0, slash);
 }
 
-std::string LeafName(const std::string& path)
+std::string NormalizeRelativePath(std::string path)
 {
-	const std::string::size_type slash = path.find_last_of("\\/");
-	return slash == std::string::npos ? path : path.substr(slash + 1);
-}
-
-long long FileSizeBytes(const std::string& path)
-{
-	WIN32_FILE_ATTRIBUTE_DATA data = {};
-	if (GetFileAttributesExW(ToWide(path).c_str(), GetFileExInfoStandard, &data))
-		return (static_cast<long long>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
-	return 0;
-}
-
-// Case-insensitive comparison of two folder paths, ignoring trailing slashes.
-bool SameFolder(const std::string& a, const std::string& b)
-{
-	std::string left = a;
-	std::string right = b;
-	while (!left.empty() && (left.back() == '\\' || left.back() == '/'))
-		left.pop_back();
-	while (!right.empty() && (right.back() == '\\' || right.back() == '/'))
-		right.pop_back();
-	return _stricmp(left.c_str(), right.c_str()) == 0;
-}
-
-// Collects every file under `from_root`, mapping each to `to_root`. Sizes add
-// to `total`. Files are appended to `out` in directory order.
-void EnumerateFiles(const std::string& from_root, const std::string& to_root,
-	std::vector<InstallFile>& out, long long& total)
-{
-	const std::wstring pattern = ToWide(JoinPath(from_root, "*"));
-	WIN32_FIND_DATAW find = {};
-	HANDLE handle = FindFirstFileW(pattern.c_str(), &find);
-	if (handle == INVALID_HANDLE_VALUE)
-		return;
-
-	do
+	std::replace(path.begin(), path.end(), '\\', '/');
+	while (path.compare(0, 2, "./") == 0)
+		path.erase(0, 2);
+	if (path.empty() || path.front() == '/' || path.find(':') != std::string::npos)
+		return {};
+	std::size_t begin = 0;
+	while (begin <= path.size())
 	{
-		const std::wstring wide_name = find.cFileName;
-		if (wide_name == L"." || wide_name == L"..")
-			continue;
-
-		const std::string leaf = ToUtf8(wide_name);
-		const std::string from = JoinPath(from_root, leaf);
-		const std::string to = JoinPath(to_root, leaf);
-
-		if (find.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-		{
-			EnumerateFiles(from, to, out, total);
-			continue;
-		}
-
-		// Never install a saved config: the installer writes a fresh one with
-		// the chosen folder so the launcher starts cleanly.
-		if (leaf == kConfigFileName)
-			continue;
-
-		const long long size = (static_cast<long long>(find.nFileSizeHigh) << 32) | find.nFileSizeLow;
-		InstallFile file;
-		file.from = from;
-		file.to = to;
-		file.size = size;
-		out.push_back(file);
-		total += size;
-	} while (FindNextFileW(handle, &find));
-
-	FindClose(handle);
+		const std::size_t end = path.find('/', begin);
+		const std::string part = path.substr(begin, end == std::string::npos ? end : end - begin);
+		if (part.empty() || part == "." || part == "..")
+			return {};
+		if (end == std::string::npos)
+			break;
+		begin = end + 1;
+	}
+	std::transform(path.begin(), path.end(), path.begin(), [](unsigned char c) { return static_cast<char>(tolower(c)); });
+	return path;
 }
 
-// Builds the list of files to copy. Returns false (with a user-facing message)
-// when the payload that ships beside the installer is missing.
+// The payload index is embedded beside the cabinet and defines every file the
+// installer will accept. This keeps extraction bounded to the embedded build's
+// own layout and gives the progress bar accurate byte totals.
 bool BuildInstallPlan(const UiStrings& strings)
 {
-	const std::string base = ExeDirectory();
-	const std::string payload_exe = JoinPath(base, kPayloadExeName);
-	const std::string payload_assets = JoinPath(base, kPayloadAssetsDir);
-
-	if (!FileExists(payload_exe) || !DirectoryExists(payload_assets))
+	std::vector<unsigned char> index;
+	if (!ReadResource(GetModuleHandleW(nullptr), L"SELAUNCHER_PAYLOAD_INDEX", MAKEINTRESOURCEW(10), index))
 	{
-		SetText("setup-error", strings.setup_error_payload);
+		SetText("setup-error", std::string(strings.setup_error_payload) + " (missing embedded file index)");
 		return false;
 	}
 
 	g_state.files.clear();
-	g_state.next_file = 0;
+	g_state.file_sizes.clear();
 	g_state.total_bytes = 0;
 	g_state.done_bytes = 0;
-
-	// Installing into the folder the installer already runs from would copy a
-	// file onto itself; the payload is already there, so only finalise.
-	if (!SameFolder(g_state.folder, base))
+	g_state.extraction_started = false;
+	std::string text(index.begin(), index.end());
+	std::size_t line_start = 0;
+	while (line_start < text.size())
 	{
-		InstallFile launcher;
-		launcher.from = payload_exe;
-		launcher.to = JoinPath(g_state.folder, kPayloadExeName);
-		launcher.size = FileSizeBytes(payload_exe);
-		g_state.files.push_back(launcher);
-		g_state.total_bytes += launcher.size;
+		const std::size_t line_end = text.find('\n', line_start);
+		const std::string line = text.substr(line_start, line_end == std::string::npos ? line_end : line_end - line_start);
+		line_start = line_end == std::string::npos ? text.size() : line_end + 1;
+		if (line.empty())
+			continue;
+		const std::size_t separator = line.find('|');
+		if (separator == std::string::npos)
+			continue;
+		const std::string source = line.substr(0, separator);
+		const std::string key = NormalizeRelativePath(source);
+		if (key.empty())
+			continue;
+		long long size = 0;
+		try { size = std::stoll(line.substr(separator + 1)); }
+		catch (...) { continue; }
+		if (size < 0 || g_state.file_sizes.count(key) != 0)
+			continue;
+		g_state.file_sizes[key] = size;
+		InstallFile file;
+		file.from = source;
+		file.to = JoinPath(g_state.folder, source);
+		file.size = size;
+		g_state.files.push_back(file);
+		g_state.total_bytes += size;
+	}
+	if (g_state.files.empty())
+	{
+		SetText("setup-error", std::string(strings.setup_error_payload) + " (empty embedded file index)");
+		return false;
+	}
+	return true;
+}
 
-		EnumerateFiles(payload_assets, JoinPath(g_state.folder, kPayloadAssetsDir),
-			g_state.files, g_state.total_bytes);
+struct CabinetContext
+{
+	InstallState* state = nullptr;
+	DWORD error = ERROR_SUCCESS;
+	std::set<std::string> selected;
+	std::set<std::string> completed;
+};
+
+void RenderInstallFrame()
+{
+	if (!g_context || !g_render_interface)
+		return;
+	g_context->Update();
+	g_render_interface->BeginFrame();
+	g_context->Render();
+	g_render_interface->PresentFrame();
+}
+
+UINT CALLBACK CabinetCallback(PVOID opaque, UINT notification, UINT_PTR param1, UINT_PTR)
+{
+	auto* context = static_cast<CabinetContext*>(opaque);
+	if (!context || !context->state)
+		return FILEOP_ABORT;
+
+	if (notification == SPFILENOTIFY_FILEINCABINET)
+	{
+		auto* file = reinterpret_cast<FILE_IN_CABINET_INFO_W*>(param1);
+		if (!file || !file->NameInCabinet)
+			return FILEOP_ABORT;
+		const std::string key = NormalizeRelativePath(ToUtf8(file->NameInCabinet));
+		const auto expected = context->state->file_sizes.find(key);
+		if (expected == context->state->file_sizes.end() || expected->second != file->FileSize)
+		{
+			context->error = ERROR_INVALID_DATA;
+			return FILEOP_ABORT;
+		}
+		if (!context->selected.insert(key).second)
+		{
+			context->error = ERROR_INVALID_DATA;
+			return FILEOP_ABORT;
+		}
+
+		const auto planned = std::find_if(context->state->files.begin(), context->state->files.end(),
+			[&key](const InstallFile& item) { return NormalizeRelativePath(item.from) == key; });
+		if (planned == context->state->files.end())
+		{
+			context->error = ERROR_INVALID_DATA;
+			return FILEOP_ABORT;
+		}
+		if (!EnsureDirectory(ParentDirectory(planned->to)))
+		{
+			context->error = GetLastError() ? GetLastError() : ERROR_PATH_NOT_FOUND;
+			return FILEOP_ABORT;
+		}
+
+		const std::wstring target = ToWide(planned->to);
+		if (target.size() >= _countof(file->FullTargetName))
+		{
+			context->error = ERROR_FILENAME_EXCED_RANGE;
+			return FILEOP_ABORT;
+		}
+		wcscpy_s(file->FullTargetName, target.c_str());
+		return FILEOP_DOIT;
 	}
 
-	return true;
+	if (notification == SPFILENOTIFY_FILEEXTRACTED)
+	{
+		const auto* extracted = reinterpret_cast<const FILEPATHS_W*>(param1);
+		if (!extracted || extracted->Win32Error != ERROR_SUCCESS)
+		{
+			context->error = extracted ? extracted->Win32Error : ERROR_INVALID_DATA;
+			return FILEOP_ABORT;
+		}
+		const std::wstring target(extracted->Target ? extracted->Target : L"");
+		const auto planned = std::find_if(context->state->files.begin(), context->state->files.end(),
+			[&target](const InstallFile& item) { return _wcsicmp(ToWide(item.to).c_str(), target.c_str()) == 0; });
+		if (planned == context->state->files.end())
+		{
+			context->error = ERROR_INVALID_DATA;
+			return FILEOP_ABORT;
+		}
+		if (!context->completed.insert(NormalizeRelativePath(planned->from)).second)
+		{
+			context->error = ERROR_INVALID_DATA;
+			return FILEOP_ABORT;
+		}
+		context->state->done_bytes += planned->size;
+		UpdateProgressUI();
+		RenderInstallFrame();
+	}
+	return NO_ERROR;
+}
+
+bool ExtractEmbeddedPayload(DWORD& out_error)
+{
+	out_error = ERROR_SUCCESS;
+	std::vector<unsigned char> cabinet;
+	if (!ReadResource(GetModuleHandleW(nullptr), L"SELAUNCHER_PAYLOAD", MAKEINTRESOURCEW(10), cabinet) ||
+		cabinet.empty() || cabinet.size() > MAXDWORD)
+	{
+		out_error = ERROR_RESOURCE_DATA_NOT_FOUND;
+		return false;
+	}
+
+	wchar_t temp_dir[MAX_PATH] = {};
+	wchar_t cabinet_path[MAX_PATH] = {};
+	const DWORD temp_length = GetTempPathW(_countof(temp_dir), temp_dir);
+	if (temp_length == 0 || temp_length >= _countof(temp_dir) ||
+		GetTempFileNameW(temp_dir, L"sel", 0, cabinet_path) == 0)
+	{
+		out_error = GetLastError();
+		return false;
+	}
+
+	HANDLE output = CreateFileW(cabinet_path, GENERIC_WRITE, 0, nullptr, TRUNCATE_EXISTING,
+		FILE_ATTRIBUTE_TEMPORARY, nullptr);
+	if (output == INVALID_HANDLE_VALUE)
+	{
+		out_error = GetLastError();
+		DeleteFileW(cabinet_path);
+		return false;
+	}
+	DWORD written = 0;
+	const bool written_ok = WriteFile(output, cabinet.data(), static_cast<DWORD>(cabinet.size()), &written, nullptr) &&
+		written == cabinet.size();
+	if (!written_ok)
+		out_error = GetLastError() ? GetLastError() : ERROR_WRITE_FAULT;
+	CloseHandle(output);
+	if (!written_ok)
+	{
+		DeleteFileW(cabinet_path);
+		return false;
+	}
+
+	CabinetContext context;
+	context.state = &g_state;
+	const BOOL extracted = SetupIterateCabinetW(cabinet_path, 0, CabinetCallback, &context);
+	if (!extracted && context.error == ERROR_SUCCESS)
+		context.error = GetLastError() ? GetLastError() : ERROR_INSTALL_FAILURE;
+	if (extracted && context.error == ERROR_SUCCESS &&
+		(context.completed.size() != context.state->files.size() ||
+			context.state->done_bytes != context.state->total_bytes))
+		context.error = ERROR_INVALID_DATA;
+	DeleteFileW(cabinet_path);
+	out_error = context.error;
+	return extracted != FALSE && context.error == ERROR_SUCCESS;
 }
 
 // ---------------------------------------------------------------------------
@@ -291,29 +414,24 @@ void FinalizeInstall()
 	g_running = false;
 }
 
-// Copies a few files per call so the window keeps painting and animating.
+// Extracts the embedded cabinet after the setup window enters its progress
+// state. SetupAPI reports each completed file to the progress UI.
 void TickInstall()
 {
-	const auto start = std::chrono::steady_clock::now();
-
-	while (g_state.next_file < g_state.files.size())
+	if (g_state.extraction_started)
+		return;
+	g_state.extraction_started = true;
+	DWORD error = ERROR_SUCCESS;
+	if (!ExtractEmbeddedPayload(error))
 	{
-		const InstallFile& file = g_state.files[g_state.next_file];
-		EnsureDirectory(ParentDirectory(file.to));
-		CopyFileW(ToWide(file.from).c_str(), ToWide(file.to).c_str(), FALSE);
-		g_state.done_bytes += file.size;
-		++g_state.next_file;
-
-		const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-			std::chrono::steady_clock::now() - start).count();
-		if (elapsed >= 10)
-			break;
+		g_state.installing = false;
+		ShowInstalling(false);
+		SetText("setup-error", std::string(SetupStrings().setup_error_payload) + " (Windows error " + std::to_string(error) + ")");
+		return;
 	}
-
+	g_state.done_bytes = g_state.total_bytes;
 	UpdateProgressUI();
-
-	if (g_state.next_file >= g_state.files.size())
-		FinalizeInstall();
+	FinalizeInstall();
 }
 
 void RefreshInfo(Rml::ElementDocument* document)
@@ -406,15 +524,17 @@ private:
 			return;
 		}
 
+		if (!BuildInstallPlan(strings))
+			return;
+		// Reserve the expanded launcher payload plus extraction headroom. The
+		// installer does not need the game's later 2 GB download at this stage.
+		const long long required = g_state.total_bytes + 32LL * 1024 * 1024;
 		const long long free_bytes = FreeSpaceBytes(g_state.folder);
-		if (free_bytes >= 0 && free_bytes < kRequiredSpaceBytes)
+		if (free_bytes >= 0 && free_bytes < required)
 		{
 			SetText(document_, "setup-error", strings.setup_error_space);
 			return;
 		}
-
-		if (!BuildInstallPlan(strings))
-			return;
 
 		g_state.installing = true;
 		g_state.done_bytes = 0;
@@ -463,6 +583,7 @@ LRESULT CALLBACK SetupWindowProc(HWND hwnd, UINT message, WPARAM w_param, LPARAM
 
 bool RunPreLauncher(SystemInterface_Win32& system_interface, RenderInterface_D3D11& render_interface)
 {
+	g_render_interface = &render_interface;
 	WNDCLASSEXW window_class = {};
 	window_class.cbSize = sizeof(window_class);
 	window_class.style = CS_HREDRAW | CS_VREDRAW | CS_DROPSHADOW;
@@ -507,10 +628,10 @@ bool RunPreLauncher(SystemInterface_Win32& system_interface, RenderInterface_D3D
 	}
 	else
 	{
-		g_document = g_context->LoadDocument(ExeDirectory() + "/SELauncher/ui/setup.rml");
+		g_document = g_context->LoadDocument("ui/setup.rml");
 		if (!g_document)
 		{
-			MessageBoxW(nullptr, L"Could not load the installer UI (SELauncher/ui/setup.rml).", L"Source Advanced Setup", MB_ICONERROR);
+			MessageBoxW(nullptr, L"Could not load the embedded installer UI.", L"Source Advanced Setup", MB_ICONERROR);
 		}
 	}
 

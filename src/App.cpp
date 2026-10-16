@@ -19,6 +19,7 @@
 #include <RmlUi/Core/Elements/ElementFormControl.h>
 
 #include "Platform.h"
+#include "Assets.h"
 #include "Json.h"
 #include "LauncherNotes.h"
 #include "RenderInterface_D3D11.h"
@@ -98,7 +99,12 @@ App::App(HWND window, Rml::ElementDocument* document, RenderInterface_D3D11* ren
 	video_staging_.assign(static_cast<std::size_t>(890) * 500 * 4, 0);
 }
 
-App::~App() = default;
+App::~App()
+{
+	video_player_.Stop();
+	if (resolved_video_embedded_ && !resolved_video_path_.empty())
+		DeleteFileW(ToWide(resolved_video_path_).c_str());
+}
 
 // ---------------------------------------------------------------------------
 // Lifecycle
@@ -1737,6 +1743,13 @@ std::string App::ResolveVideoPath(const std::string& path) const
 {
 	if (path.empty())
 		return std::string();
+	std::string normalized = path;
+	std::replace(normalized.begin(), normalized.end(), '\\', '/');
+	if (normalized == "ui/background.mp4")
+	{
+		std::string extracted;
+		return ExtractAssetToTemp("ui/background.mp4", extracted) ? extracted : std::string();
+	}
 
 	// Drive-letter or UNC paths are used as-is; everything else lives in the
 	// launcher's own SELauncher folder (next to the exe, or the game folder).
@@ -1769,6 +1782,8 @@ void App::SetVideoBackground(bool enable, const std::string& path, bool sound)
 		return;
 
 	video_player_.Stop();
+	if (resolved_video_embedded_ && !resolved_video_path_.empty())
+		DeleteFileW(ToWide(resolved_video_path_).c_str());
 	if (render_)
 		render_->ClearBackdrop();
 	SetVideoClass(false);
@@ -1776,6 +1791,7 @@ void App::SetVideoBackground(bool enable, const std::string& path, bool sound)
 	// frame is still pending would leave the flag set behind the photo banner.
 	SetVideoLoadingClass(false);
 	resolved_video_path_.clear();
+	resolved_video_embedded_ = false;
 	video_active_ = false;
 	video_frame_shown_ = false;
 	video_first_frame_deadline_ = 0.0;
@@ -1799,6 +1815,9 @@ void App::SetVideoBackground(bool enable, const std::string& path, bool sound)
 	}
 
 	resolved_video_path_ = resolved;
+	std::string normalized_path = path;
+	std::replace(normalized_path.begin(), normalized_path.end(), '\\', '/');
+	resolved_video_embedded_ = normalized_path == "ui/background.mp4";
 	video_player_.Start(resolved, sound);
 
 	// Hold the UI out of the way until the clip's first frame is on screen: the
@@ -1827,11 +1846,14 @@ void App::PreviewBackgroundFromDraft()
 void App::FailVideo(const std::string& message)
 {
 	video_player_.Stop();
+	if (resolved_video_embedded_ && !resolved_video_path_.empty())
+		DeleteFileW(ToWide(resolved_video_path_).c_str());
 	if (render_)
 		render_->ClearBackdrop();
 	SetVideoClass(false);
 	SetVideoLoadingClass(false); // always put the launcher UI back on screen
 	resolved_video_path_.clear();
+	resolved_video_embedded_ = false;
 	video_active_ = false;
 	video_frame_shown_ = false;
 	video_first_frame_deadline_ = 0.0;

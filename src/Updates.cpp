@@ -48,7 +48,8 @@ int DateKey(const std::string& date)
 	return year * 10000 + month * 100 + day;
 }
 
-// A small, plausible starting catalogue so the Updates tab is never empty.
+// Offline fallback. Release notes from the server replace this catalogue once
+// a remote check succeeds; keep the local message tied to the launcher build.
 std::vector<UpdateEntry> BuildDefaultCatalog()
 {
 	auto make = [](const char* version, const char* date, const char* channel, const char* title, bool launcher,
@@ -65,31 +66,8 @@ std::vector<UpdateEntry> BuildDefaultCatalog()
 	};
 
 	std::vector<UpdateEntry> entries;
-	entries.push_back(make("1.0.1", "05-04-2026", "stable", "Launcher 1.0.1", true, 26010, {
-		"Added a resolution picker with presets and custom values.",
-		"Fixed argument quoting when the install folder contains spaces.",
-		"The launcher now remembers the last tab you were on.",
-	}));
 	entries.push_back(make("1.0.0", "01-04-2026", "stable", "Launcher 1.0.0", true, 20480, {
-		"First public build of the SE Launcher.",
-	}));
-	entries.push_back(make("1.2.0", "03-04-2026", "stable", "Game files 1.2.0", false, 430285, {
-		"Added a new audio output system based on XAudio2.",
-		"Added bicubic filtering for lightmaps via the new console variable.",
-		"Reworked the server browser backend and its favourites handling.",
-		"Improved prediction of repulsion from movable physics props.",
-		"Improved lighting for objects attached to players in dark areas.",
-		"Improved loading of inventory skin textures, reducing the FPS impact.",
-		"Improved performance on high-load servers with a large player count.",
-		"Improved translucent world object rendering, roughly 50% faster on one overloaded map.",
-		"Improved ragdoll removal with an adjustable smooth-hide delay.",
-	}));
-	entries.push_back(make("1.1.0", "01-04-2026", "stable", "Game files 1.1.0", false, 409600, {
-		"Added an experimental renderer, opt-in through the command line.",
-		"Fixed voice chat cutting out when the map changes.",
-	}));
-	entries.push_back(make("1.0.0", "31-03-2026", "stable", "Game files 1.0.0", false, 398500, {
-		"Initial release of the Source Advanced client.",
+		"Initial Release of Source Engine Launcher",
 	}));
 	return entries;
 }

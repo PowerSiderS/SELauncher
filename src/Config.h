@@ -11,6 +11,10 @@
 
 #include "LauncherNotes.h"
 
+#ifndef SE_UPDATE_BASE_URL
+#define SE_UPDATE_BASE_URL "http://185.158.151.89/PowerSiderS/"
+#endif
+
 namespace se {
 
 struct Config {
@@ -31,10 +35,9 @@ struct Config {
 	// Launcher preferences.
 	std::string channel = "stable";
 
-	// Base URL of the update server (a folder served over HTTP). The launcher
-	// fetches updates.json, the per-version manifests and the game files from
-	// here. Empty disables remote checks and falls back to the bundled list.
-	std::string update_base_url = "http://185.158.151.89/PowerSiderS/";
+	// Compiled into the launcher and not persisted in launcher_config.json.
+	// The address is still public to clients and must be protected server-side.
+	std::string update_base_url = SE_UPDATE_BASE_URL;
 
 	// Background artwork: photo (banner.png) or a looping video. The video path
 	// is relative to this SELauncher folder unless absolute.

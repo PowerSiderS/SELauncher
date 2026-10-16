@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "Platform.h"
+#include "Assets.h"
 #include "VideoPlayer.h" // shared backdrop frame dimensions
 
 #pragma comment(lib, "windowscodecs.lib")
@@ -400,10 +401,10 @@ void RenderInterface_D3D11::BeginFrame()
 		frame_transform = IdentityMatrix();
 }
 
-void RenderInterface_D3D11::PresentFrame()
+void RenderInterface_D3D11::PresentFrame(bool vsync)
 {
 	if (swap_chain)
-		swap_chain->Present(1, 0); // VSync on
+		swap_chain->Present(vsync ? 1 : 0, 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -682,13 +683,69 @@ bool DecodeImage(const std::string& path, int& out_width, int& out_height, std::
 	return true;
 }
 
+bool DecodeImage(const std::vector<unsigned char>& bytes, int& out_width, int& out_height,
+	std::vector<Rml::byte>& out_pixels)
+{
+	using Microsoft::WRL::ComPtr;
+	if (bytes.empty() || bytes.size() > MAXDWORD)
+		return false;
+
+	ComPtr<IWICImagingFactory> factory;
+	if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))))
+		return false;
+	ComPtr<IWICStream> stream;
+	if (FAILED(factory->CreateStream(&stream)) ||
+		FAILED(stream->InitializeFromMemory(const_cast<BYTE*>(bytes.data()), static_cast<DWORD>(bytes.size()))))
+		return false;
+	ComPtr<IWICBitmapDecoder> decoder;
+	if (FAILED(factory->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder)))
+		return false;
+	ComPtr<IWICBitmapFrameDecode> frame;
+	if (FAILED(decoder->GetFrame(0, &frame)))
+		return false;
+
+	UINT width = 0;
+	UINT height = 0;
+	if (FAILED(frame->GetSize(&width, &height)) || width == 0 || height == 0)
+		return false;
+	ComPtr<IWICFormatConverter> converter;
+	if (FAILED(factory->CreateFormatConverter(&converter)) ||
+		FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone,
+			nullptr, 0.0, WICBitmapPaletteTypeCustom)))
+		return false;
+
+	const UINT stride = width * 4;
+	out_pixels.resize(static_cast<std::size_t>(stride) * height);
+	if (FAILED(converter->CopyPixels(nullptr, stride, static_cast<UINT>(out_pixels.size()), out_pixels.data())))
+		return false;
+	out_width = static_cast<int>(width);
+	out_height = static_cast<int>(height);
+	return true;
+}
+
 } // namespace
 
 bool RenderInterface_D3D11::LoadTexture(Rml::TextureHandle& texture_handle, Rml::Vector2i& texture_dimensions, const Rml::String& source)
 {
+	std::vector<unsigned char> embedded;
+	if (se::ReadAsset(source, embedded))
+	{
+		int width = 0;
+		int height = 0;
+		std::vector<Rml::byte> pixels;
+		if (DecodeImage(embedded, width, height, pixels))
+		{
+			const Rml::Vector2i dimensions(width, height);
+			if (!GenerateTexture(texture_handle, pixels.data(), dimensions))
+				return false;
+			texture_dimensions = dimensions;
+			return true;
+		}
+	}
+
 	// RmlUi resolves element/decorator image paths against the document, but a
 	// hand-written or relative path may still arrive here. Try the source as
-	// given, then look beside the launcher's UI folder and the executable.
+	// given, then try the legacy on-disk locations used by development builds.
 	std::vector<std::string> candidates;
 	candidates.push_back(source);
 	const std::string file_name = FileName(source);

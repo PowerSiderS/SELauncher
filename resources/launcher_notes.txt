@@ -17,4 +17,4 @@
 # copy of a version's notes is preferred anyway; these are the offline fallback.
 
 1.0.0
-First public build of the SE Launcher.
+Initial Release of Source Engine Launcher

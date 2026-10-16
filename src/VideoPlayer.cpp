@@ -94,13 +94,12 @@ constexpr int kChannels = 2;
 // never drifts far ahead of the sound (which is written from a queue and so
 // plays at the clock).
 //
-// The value must stay clearly below one source frame interval. At 60 fps a
-// frame is due every ~16.7ms, so a tolerance near or above that lets a whole
-// interval slip by: the renderer then receives every other frame and the clip
-// visibly plays at 30 fps. 40ms of slack keeps the handoff robust against a
-// missed vsync (including the 30Hz desktops that must run the UI at 30 fps)
-// while still landing each 60 fps frame in its own interval.
-constexpr double kPaceAhead = 0.04;
+// Keep the single-frame handoff less than one 60fps frame interval ahead of
+// the clock. A larger lead lets the decoder overwrite an unpresented frame
+// before the UI polls it, which can turn a 60fps clip into 30fps playback.
+// Eight milliseconds gives the worker a small scheduling cushion without
+// allowing it to run a whole frame ahead of presentation.
+constexpr double kPaceAhead = 0.008;
 
 void SleepMs(DWORD ms)
 {
@@ -370,11 +369,17 @@ struct VideoPlayer::Impl {
 			static_cast<double>(qpc_freq.QuadPart);
 	}
 
-	// Call with audio_lock held. The wall clock is the master: it always
-	// advances at real time, so no audio-side stall, under-run, or endpoint
-	// quirk can ever freeze the backdrop.
+	// Call with audio_lock held. During playback, use submitted-minus-padded
+	// frames as the audio clock so video pauses with audio during a brief decode
+	// spike instead of running ahead. Before WASAPI starts (or if audio fails),
+	// use the monotonic clock.
 	double ClockLocked() const
 	{
+		if (audio_started && audio_pts_base_set && audio_client)
+		{
+			const UINT64 consumed = written_frames > padded_frames ? written_frames - padded_frames : 0;
+			return audio_pts_base + static_cast<double>(consumed) / kSampleRate;
+		}
 		return qpc_clock_anchor + NowQpcSeconds();
 	}
 
@@ -391,7 +396,7 @@ struct VideoPlayer::Impl {
 		// damaged file must not leave the worker stuck before the first frame.
 		// (The field is set by value, so it is a private copy of the context.)
 		fmt->interrupt_callback.callback = &Impl::InterruptCb;
-		fmt->interrupt_callback.opaque = &open_deadline;
+		fmt->interrupt_callback.opaque = this;
 
 		if (F(avformat_open_input)(&fmt, path_utf8.c_str(), nullptr, nullptr) < 0)
 		{
@@ -423,6 +428,12 @@ struct VideoPlayer::Impl {
 			out_error = "video parameters failed";
 			return false;
 		}
+		// Background video is small on screen. Keep decoding to one worker on
+		// dual-thread CPUs, and at most two elsewhere, so FFmpeg cannot fan out
+		// across every logical CPU and starve the UI/audio path.
+		SYSTEM_INFO cpu_info = {};
+		GetSystemInfo(&cpu_info);
+		vcodec->thread_count = cpu_info.dwNumberOfProcessors <= 2 ? 1 : 2;
 		if (F(avcodec_open2)(vcodec, decoder, nullptr) < 0)
 		{
 			out_error = "video decoder failed to open";
@@ -449,7 +460,7 @@ struct VideoPlayer::Impl {
 		crop_y = ((src_h - crop_h) / 2) & ~1;
 
 		sws = F(sws_getContext)(crop_w, crop_h, vcodec->pix_fmt, kFrameW, kFrameH, AV_PIX_FMT_BGRA,
-			SWS_BICUBIC | SWS_ACCURATE_RND, nullptr, nullptr, nullptr);
+			SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
 		if (!sws)
 		{
 			out_error = "scaler creation failed";
@@ -532,18 +543,24 @@ struct VideoPlayer::Impl {
 		wave.dwChannelMask = 0x3; // FL | FR
 		wave.SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
 
-		// The device is asked for exactly the format it mixes at (checked with
-		// GetMixFormat), so no engine resampling is needed: a direct pass keeps
-		// the playback rate exact on every OS.
-		hr = audio_client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 0, 0,
+		// Ask WASAPI for a quarter-second of shared-mode buffering. Decoding runs
+		// on one worker, so this absorbs short CPU spikes without audible gaps.
+		constexpr REFERENCE_TIME kAudioBufferDuration = 2500000; // 250 ms, 100 ns units
+		hr = audio_client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, kAudioBufferDuration, 0,
 			reinterpret_cast<WAVEFORMATEX*>(&wave), nullptr);
 		if (FAILED(hr))
-		{
-			// Fall back to letting the engine rescale if the exact format is
-			// unexpectedly refused.
-			hr = audio_client->Initialize(AUDCLNT_SHAREMODE_SHARED,
-				AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 0, 0,
+			hr = audio_client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 0, 0,
 				reinterpret_cast<WAVEFORMATEX*>(&wave), nullptr);
+		if (FAILED(hr))
+		{
+			hr = audio_client->Initialize(AUDCLNT_SHAREMODE_SHARED,
+				AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+				kAudioBufferDuration, 0,
+				reinterpret_cast<WAVEFORMATEX*>(&wave), nullptr);
+			if (FAILED(hr))
+				hr = audio_client->Initialize(AUDCLNT_SHAREMODE_SHARED,
+					AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+					0, 0, reinterpret_cast<WAVEFORMATEX*>(&wave), nullptr);
 			if (FAILED(hr))
 				return false;
 		}
@@ -727,7 +744,10 @@ struct VideoPlayer::Impl {
 
 	static int InterruptCb(void* opaque)
 	{
-		const double deadline = *static_cast<double*>(opaque);
+		const auto* self = static_cast<const Impl*>(opaque);
+		if (self->stop.load())
+			return 1;
+		const double deadline = self->open_deadline;
 		if (deadline <= 0.0)
 			return 0;
 		LARGE_INTEGER now;
@@ -941,7 +961,8 @@ struct VideoPlayer::Impl {
 				// ~22ms, so a single long sleep would let it run dry (the sound
 				// would play at well under real time). Re-reading the clock each
 				// slice also bounds any timer-granularity overshoot (Windows may
-				// sleep much longer than the requested 5ms).
+				// sleep much longer than the requested 5ms). The larger WASAPI
+				// buffer absorbs the short intervals between these pumps.
 				for (;;)
 				{
 					SleepMs(5);
@@ -1071,7 +1092,10 @@ void VideoPlayer::Stop()
 	impl_->stop.store(true);
 	if (impl_->thread)
 	{
-		WaitForSingleObject(impl_->thread, 3000);
+		// The FFmpeg interrupt callback makes blocked demux reads observe stop.
+		// Wait for the worker to release its decoder/audio resources before the
+		// owning VideoPlayer can be destroyed.
+		WaitForSingleObject(impl_->thread, INFINITE);
 		CloseHandle(impl_->thread);
 		impl_->thread = nullptr;
 	}

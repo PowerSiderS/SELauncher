@@ -50,7 +50,6 @@ Config Config::Load(const std::string& path)
 	config.extra_args = root["extra_args"].AsString(config.extra_args);
 
 	config.channel = root["channel"].AsString(config.channel);
-	config.update_base_url = root["update_base_url"].AsString(config.update_base_url);
 	config.launcher_version = root["launcher_version"].AsString(config.launcher_version);
 	config.game_version = root["game_version"].AsString(config.game_version);
 
@@ -93,7 +92,6 @@ bool Config::Save(const std::string& path) const
 	root["custom_resolution"] = custom_resolution;
 	root["extra_args"] = extra_args;
 	root["channel"] = channel;
-	root["update_base_url"] = update_base_url;
 	root["launcher_version"] = launcher_version;
 	root["game_version"] = game_version;
 

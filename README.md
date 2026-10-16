@@ -1,12 +1,12 @@
 # SE Launcher
 
 **SE Launcher** (*Source Engine Launcher*) is a small, frameless Windows
-launcher for the **Source Advanced V1** Counter-Strike: Source Advanced. 
-It ships as two programs: a tiny standalone **pre-launcher** (`PreLauncher.exe`)
-that asks where the game should live, installs `SELauncher.exe` + the
-`SELauncher/` assets there and drops a "Source Advanced" desktop shortcut; the
-launcher itself then checks for launcher and game updates on boot, shows what
-changed, lets you configure the launch, and finally starts `hl2_launcher.exe`.
+launcher for **Source Advanced V1**. Distribute one file: `PreLauncher.exe`.
+It contains the setup UI and a compressed copy of `SELauncher.exe`, its asset
+DLL, and the FFmpeg runtime. Setup extracts those files to the chosen folder,
+writes a fresh configuration, and can create a "Source Advanced" desktop
+shortcut. The installed launcher checks for launcher and game updates on boot,
+shows what changed, lets you configure the launch, and starts `hl2_launcher.exe`.
 
 Written in **C++17**, with the UI in **[RmlUi 5.1](https://github.com/mikke89/RmlUi)**
 drawn by a hand-written **Direct3D 11** backend. The window is a frameless
@@ -14,10 +14,10 @@ drawn by a hand-written **Direct3D 11** backend. The window is a frameless
 
 ## Features
 
-- **Pre-launcher** — a standalone installer: pick the install folder (native
-  folder picker, writable + free-space checks), copy `SELauncher.exe` and the
-  `SELauncher/` assets into it, and optionally create the **"Source Advanced"**
-  desktop shortcut. It then starts the freshly installed launcher.
+- **Pre-launcher** — a single-file installer: pick a folder, check it is
+  writable and has space for the launcher payload, then install and optionally
+  create the **"Source Advanced"** desktop shortcut. No adjacent launcher EXE
+  or resource folder is needed.
 - **Boot check in two phases** (launcher update, then game files) with a spinner,
   status line and an automatic install; **PLAY** stays disabled until it is done.
 - **Updates tab** — a date-ordered changelog of every entry. Entries newer than
@@ -27,8 +27,17 @@ drawn by a hand-written **Direct3D 11** backend. The window is a frameless
   level, language (**EN / ZH / PT / RU**), developer console, windowed mode, the
   install folder, and free-form extra launch arguments.
 - **Background** — the static photo banner, or a **looping `.mp4` with sound**
-  (toggleable on the fly). Missing files or DLLs silently fall back to the photo.
-- **PLAY** spawns the game, minimizes the launcher, and restores it on exit.
+  (toggleable on the fly). Video scaling uses FFmpeg's fast bilinear path,
+  caps video decoding at two worker threads, and gives WASAPI a 250 ms shared
+  buffer to ride through short CPU spikes. Audio drives the video clock while
+  it is playing so brief decode delays do not make the picture run ahead. The
+  UI is paced at 60Hz; the bundled clip itself is 30fps, so its motion has 30
+  unique frames per second.
+- **PLAY** starts the game and closes the launcher.
+- **Embedded UI** — RML, CSS, fonts, art, and the bundled background video are
+  compiled into `SELauncherAssets.dll`; the installer embeds its own setup UI.
+  The Updates tab still reads server notes dynamically. Embedding discourages
+  casual edits but does not prevent someone from patching a local executable.
 
 ## Dependencies
 
@@ -36,11 +45,18 @@ drawn by a hand-written **Direct3D 11** backend. The window is a frameless
 | ---------- | ------- | ---- |
 | [RmlUi](https://github.com/mikke89/RmlUi) | **5.1** (MIT) | UI engine, built as a static library |
 | [FreeType](https://freetype.org) | **2.13.3** (FTL/GPLv2) | Font engine, built static into `third_party/prefix` |
-| [FFmpeg](https://ffmpeg.org) | **9.0** LGPL **shared** (BtbN) | Background video/audio; DLLs are late-bound with `LoadLibraryW`, never linked |
+| [FFmpeg](https://ffmpeg.org) | **9.0** LGPL **shared** (BtbN) | Background video/audio; extracted to `SELauncher/` and late-bound with `LoadLibraryW` |
 | Direct3D 11 / WIC / WASAPI | OS | Rendering, images, audio — all built into Windows |
 
 Third-party sources and binaries are **not** tracked — see `.gitignore`. One
 script fetches all of them.
+
+The update host is public to every installed client. Do not put its address in
+`launcher_config.json` or move it to a DLL expecting secrecy: users can inspect
+the executable or network requests. To hide and protect the VPS origin, front
+it with a domain and proxy/CDN, use HTTPS, and restrict the VPS firewall to the
+proxy while rate-limiting update requests. Build against that host with
+`-DSE_UPDATE_BASE_URL=https://updates.example.com/`.
 
 ## Building
 
@@ -56,18 +72,19 @@ cmake -S . -B build/launcher -G "Visual Studio 15 2017" -A x64
 cmake --build build/launcher --config Release
 ```
 
-Output: **`build/launcher/Release/PreLauncher.exe`** and
-**`build/launcher/Release/SELauncher.exe`**, with a `SELauncher/` resource folder
-(UI + FFmpeg DLLs) next to them. Those three items together are the distribution:
+Output: **`build/launcher/Release/PreLauncher.exe`** is the complete
+distribution. The build directory also contains the launcher and runtime files
+for local development:
 
 ```
-PreLauncher.exe     <- run this; installs the two items below into the chosen folder
-SELauncher.exe
-SELauncher/
+PreLauncher.exe     <- the only file to distribute
+SELauncher.exe      <- build output; installed by PreLauncher
+SELauncher/         <- build output; asset DLL and FFmpeg runtime
 ```
 
-If `SE_GAME_DIR` points at a folder that contains `hl2_launcher.exe` (it defaults
-to the sibling game folder), the build also installs the launcher there.
+The UI files are no longer copied beside the launcher. The installed `SELauncher/`
+folder contains `SELauncherAssets.dll`, FFmpeg DLLs, the FFmpeg license, and
+runtime state such as `launcher_config.json` and cached `updates.json`.
 
 Use `-Generator "Visual Studio 17 2022"` (or `16 2019`) with newer toolsets — the
 FreeType build and the launcher must use the same generator.
@@ -79,15 +96,17 @@ SELauncher/
 ├─ CMakeLists.txt              root build (RmlUi + FreeType + PreLauncher/SELauncher targets)
 ├─ src/                        sources
 │  ├─ App.*                    UI logic: tabs, update flow, settings, PLAY
+│  ├─ Assets.*                 Embedded resource loader + RmlUi file interface
 │  ├─ Config.*                 settings model + JSON load/save
 │  ├─ Updates.*                update database and version compare
 │  ├─ Launch.*                 spawns and tracks hl2_launcher.exe
 │  ├─ Platform.*               Win32 helpers: paths, UTF-8 I/O, folder picker, shortcut
-│  ├─ PreLauncher.*            installer window: install folder, assets copy, shortcut
+│  ├─ PreLauncher.*            installer window: CAB extraction, shortcut
 │  ├─ PreLauncherMain.cpp      installer entry point (shared RmlUi/D3D11 shell)
 │  ├─ VideoPlayer.*            FFmpeg + WASAPI looping video background
 │  ├─ RenderInterface_D3D11.*  Direct3D 11 render interface (incl. WIC images)
 │  └─ main.cpp                 launcher window, input, main loop
+├─ scripts/build-installer-payload.ps1  compressed one-file installer package
 ├─ resources/
 │  ├─ icon.ico                 app / window icon
 │  └─ ui/                      index.rml, setup.rml, launcher.css, setup.css, fonts, art, video

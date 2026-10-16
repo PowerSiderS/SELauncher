@@ -89,7 +89,7 @@ const UiStrings kEnglish = {
 	"The game will be downloaded into this folder.",
 	"Free space: ",
 	"Please choose a writable folder.",
-	"Not enough free space for the game.",
+	"Not enough free space to install the launcher.",
 	"Installing...",
 	"Installer files are missing. Please re-download the setup.",
 };
@@ -172,7 +172,7 @@ const UiStrings kChinese = {
 	"游戏将下载到此文件夹。",
 	"可用空间：",
 	"请选择一个可写入的文件夹。",
-	"可用空间不足以安装游戏。",
+	"可用空间不足以安装启动器。",
 	"正在安装...",
 	"缺少安装文件，请重新下载安装程序。",
 };
@@ -256,7 +256,7 @@ const UiStrings kPortuguese = {
 	"O jogo será transferido para esta pasta.",
 	"Espaço livre: ",
 	"Escolhe uma pasta gravável, por favor.",
-	"Não há espaço livre suficiente para o jogo.",
+	"Não há espaço livre suficiente para instalar o inicializador.",
 	"A instalar...",
 	"Faltam os ficheiros do instalador. Transfere a configuração novamente.",
 };
@@ -339,7 +339,7 @@ const UiStrings kRussian = {
 	"Игра будет скачана в эту папку.",
 	"Свободно: ",
 	"Выбери папку, доступную для записи.",
-	"Недостаточно места для игры.",
+	"Недостаточно свободного места для установки лаунчера.",
 	"Установка...",
 	"Файлы установщика отсутствуют. Скачай установщик заново.",
 };

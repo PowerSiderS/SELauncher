@@ -21,6 +21,7 @@
 #   ./publish.sh template   write release.txt you can edit, then
 #                           ./publish.sh publish --release release.txt
 #   ./publish.sh publish    the interactive gate
+#   ./publish.sh rebuild    rebuild updates.json from state/ (asks first)
 #   ./publish.sh discard    throw the staged upload away
 #   ./publish.sh import     rebuild the script's state from updates.json
 #
@@ -744,6 +745,24 @@ cmd_import() {
 	cmd_versions
 }
 
+cmd_rebuild() {
+	[ -d "$SERVE_ROOT" ] || die "served root not found: $SERVE_ROOT (set SE_SERVE_ROOT)"
+	ensure_dirs
+	[ "$(find "$ENTRY_DIR" -maxdepth 1 -type f -name '*.json' | wc -l)" -gt 0 ] || \
+		die "release state is empty: $ENTRY_DIR"
+
+	printf 'This replaces %s with a catalogue built from %s.\n' "$CATALOGUE" "$ENTRY_DIR"
+	printf 'Referenced manifests and payload files must already exist in the served tree.\n'
+	printf 'Type yes to continue: '
+	local answer
+	IFS= read -r answer
+	[ "$answer" = "yes" ] || { info "aborted - the public catalogue was not changed."; return 1; }
+
+	rebuild_catalogue
+	ok "wrote $CATALOGUE from release state"
+	printf '    %scheck it%s     curl -s %supdates.json | head -40\n' "$DIM" "$RESET" "$PUBLIC_BASE"
+}
+
 usage() {
 	sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
 }
@@ -757,6 +776,7 @@ case "${1:-help}" in
 	versions) cmd_versions ;;
 	template) cmd_template ;;
 	publish)  shift; cmd_publish "$@" ;;
+	rebuild)  cmd_rebuild ;;
 	discard)  cmd_discard ;;
 	import)   cmd_import ;;
 	help|-h|--help) usage ;;

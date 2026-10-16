@@ -243,6 +243,7 @@ private:
 	VideoPlayer video_player_;
 	std::vector<unsigned char> video_staging_; // 890x500 BGRA
 	std::string resolved_video_path_;          // absolute path of the active clip
+	bool resolved_video_embedded_ = false;      // temporary extraction of bundled background.mp4
 	bool video_active_ = false;                // player Playing + class applied
 	bool video_frame_shown_ = false;           // a backdrop frame reached the renderer
 	bool video_loading_ = false;               // UI hidden until that first frame

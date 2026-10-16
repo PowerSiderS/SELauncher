@@ -5,12 +5,14 @@
  * renderer. Window metrics, chrome and the whole look live in resources/ui.
  */
 #include <windows.h>
+#include <mmsystem.h>
 
 #include <cstring>
 #include <string>
 #include <vector>
 
 #include "App.h"
+#include "Assets.h"
 #include "Platform.h"
 #include "RmlUi_Platform_Win32.h"
 #include "RenderInterface_D3D11.h"
@@ -34,6 +36,7 @@ namespace {
 // ---------------------------------------------------------------------------
 constexpr int kWindowWidth = 890;
 constexpr int kWindowHeight = 500;
+constexpr int kTargetFramesPerSecond = 60;
 
 constexpr int kTopBarHeight = 46;
 constexpr int kWinControlsWidth = 92; // two 46px buttons
@@ -49,13 +52,58 @@ SystemInterface_Win32 g_system_interface;
 RenderInterface_D3D11 g_render_interface;
 
 std::vector<std::vector<Rml::byte>> g_font_face_data; // valid until Rml::Shutdown
+se::EmbeddedAssetFileInterface g_asset_file_interface;
+HMODULE g_assets_module = nullptr;
+
+bool PumpMessages()
+{
+	MSG msg = {};
+	while (PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE))
+	{
+		if (msg.message == WM_QUIT)
+		{
+			g_running = false;
+			break;
+		}
+		TranslateMessage(&msg);
+		DispatchMessage(&msg);
+	}
+	return g_running;
+}
+
+void WaitForFrameStart(const LARGE_INTEGER& deadline, const LARGE_INTEGER& frequency)
+{
+	while (g_running)
+	{
+		LARGE_INTEGER now = {};
+		QueryPerformanceCounter(&now);
+		const LONGLONG remaining = deadline.QuadPart - now.QuadPart;
+		if (remaining <= 0)
+			return;
+
+		// Wake just before the deadline, then re-check with QPC. The 1ms timer
+		// resolution requested around the loop keeps this wait from turning a
+		// missed refresh into a 15ms oversleep on older Windows timer defaults.
+		const LONGLONG remaining_ms = remaining * 1000 / frequency.QuadPart;
+		const DWORD timeout_ms = static_cast<DWORD>(remaining_ms > 1 ? remaining_ms - 1 : 1);
+		const DWORD result = MsgWaitForMultipleObjectsEx(0, nullptr, timeout_ms,
+			QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+		if (result == WAIT_OBJECT_0 && !PumpMessages())
+			return;
+		if (result == WAIT_FAILED)
+		{
+			Sleep(1);
+			return;
+		}
+	}
+}
 
 // ---------------------------------------------------------------------------
 // Paths
 // ---------------------------------------------------------------------------
 std::string DocumentPath()
 {
-	return se::ExeDirectory() + "/SELauncher/ui/index.rml";
+	return "ui/index.rml";
 }
 
 // ---------------------------------------------------------------------------
@@ -64,11 +112,16 @@ std::string DocumentPath()
 // ---------------------------------------------------------------------------
 void LoadFontFile(const std::string& path, const char* family, int weight, bool fallback_face = false)
 {
-	std::string data;
-	if (!se::ReadTextFile(path, data))
+	std::vector<unsigned char> data;
+	if (!se::ReadAsset(path, data))
 	{
-		OutputDebugStringA(("Missing font file: " + path + "\n").c_str());
-		return;
+		std::string disk_data;
+		if (!se::ReadTextFile(path, disk_data))
+		{
+			OutputDebugStringA(("Missing font file: " + path + "\n").c_str());
+			return;
+		}
+		data.assign(disk_data.begin(), disk_data.end());
 	}
 
 	g_font_face_data.emplace_back(data.begin(), data.end());
@@ -159,6 +212,16 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int)
 
 	// COM is needed by the WIC image decoder in the render interface.
 	CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+	const std::wstring assets_path = se::ToWide(se::JoinPath(se::ExeDirectory(), "SELauncher/SELauncherAssets.dll"));
+	g_assets_module = LoadLibraryW(assets_path.c_str());
+	if (!g_assets_module)
+	{
+		MessageBoxW(nullptr, L"The launcher assets are missing. Run the single-file setup again.",
+			L"SE Launcher", MB_ICONERROR);
+		CoUninitialize();
+		return 1;
+	}
+	se::SetAssetModule(g_assets_module);
 
 	// Per-monitor DPI awareness (fall back on older Windows).
 	{
@@ -194,14 +257,17 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int)
 	// run before the launcher window exists.
 	Rml::SetSystemInterface(&g_system_interface);
 	Rml::SetRenderInterface(&g_render_interface);
+	Rml::SetFileInterface(&g_asset_file_interface);
 
 	if (!Rml::Initialise())
 	{
 		MessageBoxW(nullptr, L"Failed to initialise RmlUi.", L"SE Launcher", MB_ICONERROR);
+		se::SetAssetModule(nullptr);
+		FreeLibrary(g_assets_module);
 		return 1;
 	}
 
-	const std::string font_dir = se::ExeDirectory() + "/SELauncher/ui/fonts";
+	const std::string font_dir = "ui/fonts";
 
 	LoadFontFile(font_dir + "/Rajdhani-Light.ttf", "Rajdhani", 300);
 	LoadFontFile(font_dir + "/Rajdhani-Regular.ttf", "Rajdhani", 400);
@@ -266,7 +332,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int)
 	Rml::ElementDocument* document = g_context->LoadDocument(DocumentPath());
 	if (!document)
 	{
-		MessageBoxW(nullptr, L"Could not load the launcher UI (SELauncher/ui/index.rml).", L"SE Launcher", MB_ICONERROR);
+		MessageBoxW(nullptr, L"Could not load the embedded launcher UI.", L"SE Launcher", MB_ICONERROR);
 		return 1;
 	}
 	document->Show();
@@ -282,22 +348,15 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int)
 	LARGE_INTEGER previous = {};
 	QueryPerformanceFrequency(&frequency);
 	QueryPerformanceCounter(&previous);
+	LARGE_INTEGER next_frame_start = previous;
+	const LONGLONG frame_ticks = frequency.QuadPart > 0
+		? (frequency.QuadPart + kTargetFramesPerSecond - 1) / kTargetFramesPerSecond
+		: 0;
+	const bool timer_resolution_requested = timeBeginPeriod(1) == TIMERR_NOERROR;
 
-	MSG msg = {};
 	while (g_running)
 	{
-		while (PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE))
-		{
-			if (msg.message == WM_QUIT)
-			{
-				g_running = false;
-				break;
-			}
-			TranslateMessage(&msg);
-			DispatchMessage(&msg);
-		}
-
-		if (!g_running)
+		if (!PumpMessages())
 			break;
 
 		LARGE_INTEGER now = {};
@@ -310,8 +369,24 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int)
 		g_render_interface.BeginFrame();
 		g_render_interface.DrawBackdrop();
 		g_context->Render();
-		g_render_interface.PresentFrame();
+		g_render_interface.PresentFrame(false);
+
+		// PresentFrame uses immediate presentation. Pace the UI at 60Hz here,
+		// so a render that misses one monitor refresh does not get throttled to
+		// every second refresh (30Hz) by a blocking VSync Present call.
+		if (frame_ticks > 0)
+		{
+			next_frame_start.QuadPart += frame_ticks;
+			LARGE_INTEGER after_present = {};
+			QueryPerformanceCounter(&after_present);
+			if (after_present.QuadPart > next_frame_start.QuadPart)
+				next_frame_start = after_present;
+			else
+				WaitForFrameStart(next_frame_start, frequency);
+		}
 	}
+	if (timer_resolution_requested)
+		timeEndPeriod(1);
 
 	// -- Shutdown ------------------------------------------------------------
 	g_app = nullptr;
@@ -319,6 +394,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int)
 	Rml::Shutdown();
 	g_render_interface.Shutdown();
 	g_font_face_data.clear();
+	se::SetAssetModule(nullptr);
+	FreeLibrary(g_assets_module);
 	CoUninitialize();
 
 	return 0;

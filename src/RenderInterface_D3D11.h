@@ -35,7 +35,7 @@ public:
 	void BeginFrame();
 
 	/** Presents the rendered frame. Call after Context::Render(). */
-	void PresentFrame();
+	void PresentFrame(bool vsync = true);
 
 	// -- Video backdrop -------------------------------------------------------
 
